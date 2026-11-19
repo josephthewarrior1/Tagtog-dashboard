@@ -1,0 +1,27 @@
+(() => {
+  'use strict';
+  const form = document.querySelector('#logout-form');
+  const submit = document.querySelector('#logout-submit');
+  const status = document.querySelector('#logout-status');
+  const error = document.querySelector('#logout-error');
+  let session;
+  fetch('/api/session', {credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)})
+    .then(async response => {
+      if (response.status === 401) { location.replace('/login'); return; }
+      if (!response.ok) throw new Error('Unable to check your session. Reload this page to try again.');
+      session = await response.json();
+      if (typeof session.csrfToken !== 'string') throw new Error('Reload this page to confirm sign-out.');
+      status.textContent = session.user.fullName || session.user.email || 'Signed in';
+      submit.disabled = false;
+    }).catch(problem => { error.textContent=problem.message;error.hidden=false;status.textContent=''; });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!session || submit.disabled) return;
+    submit.disabled=true;error.hidden=true;status.textContent='Signing out of all workspaces…';
+    try {
+      const response=await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrfToken},body:'{}',signal:AbortSignal.timeout(20000)});
+      if (!response.ok) { const body=await response.json();throw new Error(body.error?.message || 'Sign-out could not be confirmed.'); }
+      location.replace('/login');
+    } catch(problem) { error.textContent=problem.message;error.hidden=false;status.textContent='';submit.disabled=false; }
+  });
+})();

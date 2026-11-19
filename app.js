@@ -13,6 +13,8 @@
   let focusBeforeDialog = null;
   let focusBeforeMenu = null;
   let portalSession = null;
+  let packageRefreshTimer = null;
+  let sessionGeneration=0,sessionRequest=null;
 
   const applications = [
     {
@@ -47,6 +49,31 @@
 
   const icon = name => `<svg class="icon" aria-hidden="true"><use href="#icon-${name}"/></svg>`;
 
+  const packageDate = value => value && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' }).format(new Date(value)) + ' WIB' : '—';
+  const packageLabel = value => ({ ACTIVE: 'Aktif', SCHEDULED: 'Belum mulai', EXPIRED: 'Masa aktif habis', SUSPENDED: 'Ditangguhkan' }[value?.effectiveStatus] || 'Belum ada paket');
+  function renderPackage() {
+    const target = $('#company-package'), company = portalSession?.user?.company;
+    target.hidden = !company || portalSession.isAdmin;
+    if (target.hidden) { target.replaceChildren(); return; }
+    const value = company.package;
+    const message = !value ? 'Hubungi administrator untuk memilih aplikasi dan masa aktif paket kantor ini.' : company.status !== 'ACTIVE' ? 'Company sedang tidak aktif. Hubungi administrator untuk mengaktifkan akses kantor.' : value.effectiveStatus === 'EXPIRED' ? 'Hubungi administrator untuk memperpanjang paket kantor ini.' : value.effectiveStatus === 'SCHEDULED' ? `Akses paket mulai ${packageDate(value.startsAt)}.` : value.effectiveStatus === 'SUSPENDED' ? 'Paket ditangguhkan. Hubungi administrator untuk mengaktifkannya kembali.' : 'Aplikasi yang dapat kamu buka juga mengikuti hak akses akunmu.';
+    target.innerHTML = `<div class="package-heading"><div><p class="section-eyebrow">PAKET COMPANY</p><h2 id="package-title">${escapeHtml(value?.name || 'Belum ada paket')}</h2><p>${escapeHtml(company.name)}</p></div><span class="package-state ${value?.active && company.status === 'ACTIVE' ? 'active' : ''}">${escapeHtml(packageLabel(value))}</span></div>
+      <div class="package-detail"><div class="package-apps" aria-label="Aplikasi dalam paket">${['CRM', 'PMS', 'EMS'].map(code => `<span class="package-app ${value?.applications?.includes(code) ? 'included' : ''}">${code}<small>${value?.applications?.includes(code) ? 'Termasuk paket' : 'Di luar paket'}</small></span>`).join('')}</div>${value ? `<p class="package-validity"><span>Mulai ${escapeHtml(packageDate(value.startsAt))}</span><strong>Sampai ${escapeHtml(packageDate(value.endsAt))}</strong></p>` : ''}</div><p class="package-note">${escapeHtml(message)}</p>`;
+  }
+
+  function emptyWorkspaceCopy(query) {
+    if (query) return ['Tidak ada aplikasi yang cocok', 'Coba kata kunci lain atau kosongkan pencarian.'];
+    if (portalSession?.isAdmin) return ['Administrasi platform', 'Buka Users & Access untuk mengatur company, akun, dan paket.'];
+    const company = portalSession?.user?.company;
+    if (!company) return ['Company belum ditetapkan', 'Minta administrator memilih kantor yang sesuai untuk akun ini.'];
+    if (company.status !== 'ACTIVE') return ['Company tidak aktif', 'Hubungi administrator untuk mengaktifkan kembali company.'];
+    const value = company.package;
+    if (!value) return ['Belum ada paket', 'Minta administrator mengatur pilihan aplikasi dan masa aktif paket kantor ini.'];
+    if (!value.active) return [packageLabel(value), value.effectiveStatus === 'SCHEDULED' ? 'Paket mulai ' + packageDate(value.startsAt) + '.' : value.effectiveStatus === 'EXPIRED' ? 'Hubungi administrator untuk memperpanjang paket kantor ini.' : 'Hubungi administrator untuk mengaktifkan kembali paket.'];
+    if (!value.applications?.length) return ['Paket belum memuat aplikasi', 'Minta administrator memilih CRM, PMS, atau EMS untuk paket kantor ini.'];
+    return ['Akses aplikasi belum tersedia', 'Minta administrator menyiapkan aplikasi dan memberikan hak akses untuk akunmu.'];
+  }
+
   // Only HTTP(S) destinations are allowed. Empty or invalid values remain previews.
   function getApplicationUrl(id) {
     const value = portalSession?.apps?.find(app => app.id === id)?.launchUrl;
@@ -70,13 +97,9 @@
 
     return `
       <article class="app-card ${application.id}" aria-labelledby="${application.id}-title">
-        <div class="app-visual" aria-hidden="true">
-          <span class="app-icon">${icon(application.icon)}</span>
-          <span class="app-category">${{ems:"Events",pms:"Projects",crm:"Relationships"}[application.id]}</span>
-          <span class="card-orbit orbit-one"></span><span class="card-orbit orbit-two"></span><span class="card-spark"></span>
-        </div>
+        <div class="app-visual" aria-hidden="true"><img src="/assets/app-${application.id}.svg" width="300" height="170" alt=""></div>
         <div class="app-card-body">
-          <div class="app-heading"><h3 id="${application.id}-title">${application.name}</h3><p class="app-name">${application.fullName}</p></div>
+          <div class="app-heading"><span class="app-icon">${icon(application.icon)}</span><div class="app-heading-copy"><h3 id="${application.id}-title">${application.name}</h3><p class="app-name">${{ems:"Event Management",pms:"Project Management",crm:"Customer Relationships"}[application.id]}</p></div><button class="app-more" type="button" data-app-details="${application.id}" aria-label="About ${application.name}">${icon("more")}</button></div>
           <p class="app-description">${application.description}</p>
           <ul class="app-features" aria-label="${application.name} features">${application.features.map(feature => `<li>${feature}</li>`).join("")}</ul>
           ${action}
@@ -101,6 +124,7 @@
     const query = search.value.trim();
     $("#app-grid").innerHTML = matches.map(cardMarkup).join("");
     $("#empty-state").hidden = matches.length > 0;
+    if (!matches.length) { const [title, copy] = emptyWorkspaceCopy(query); $('#empty-state h3').textContent = title; $('#empty-state p').textContent = copy; }
     $("#result-count").textContent = `${matches.length} application${matches.length === 1 ? "" : "s"}`;
 
     if (!showResults || !query) {
@@ -161,6 +185,49 @@
     `, returnTarget);
   }
 
+  function openApplicationDetails(id, trigger) {
+    if (!portalSession?.apps?.some(app => app.id === id)) return;
+    const application = applications.find(item => item.id === id);
+    if (!application) return;
+    const url = getApplicationUrl(id);
+    openDialog(`
+      <span class="dialog-icon ${application.id}">${icon(application.icon)}</span>
+      <p class="dialog-eyebrow">YOUR APPLICATIONS</p>
+      <h2 id="dialog-title">${application.name}</h2>
+      <p class="dialog-subtitle">${application.fullName}</p>
+      <p class="dialog-copy">${application.description}</p>
+      <div class="preview-notice">${application.features.join(' · ')}<br>Your existing account and role continue in ${application.name}.</div>
+      <div class="dialog-actions"><button class="secondary-button" type="button" data-action="close-dialog">Back</button>${url ? `<a class="primary-button" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" data-autofocus>Open ${application.name}</a>` : '<button class="primary-button" type="button" data-action="close-dialog" data-autofocus>Got it</button>'}</div>
+    `, trigger);
+  }
+
+  function updateNotificationBadge() {
+    const count = Number($('#sync-alert-count').textContent.trim());
+    const badge = $('#notification-count');
+    const available = portalSession?.dataSync?.available === true && Number.isSafeInteger(count) && count > 0;
+    badge.hidden = !available;
+    badge.textContent = available ? String(count) : '';
+    $('.notification-button').setAttribute('aria-label', available ? `Workspace notifications, ${count} sync alerts` : 'Workspace notifications');
+  }
+
+  function openNotifications(trigger) {
+    const entries = $$('#sync-alert-items .sync-alert-item');
+    const status = $('#sync-alert-status').textContent.trim();
+    const available = portalSession?.dataSync?.available === true;
+    const notices = entries.map(entry => {
+      const title = entry.querySelector('strong')?.textContent || '';
+      const copy = entry.querySelector('p')?.textContent || '';
+      const href = entry.querySelector('a')?.getAttribute('href') || '';
+      return `<li><strong>${escapeHtml(title)}</strong><p>${escapeHtml(copy)}</p>${/^\/integrations#projectId=[1-9]\d*$/.test(href) ? `<a class="secondary-button" href="${escapeHtml(href)}">Periksa sinkron</a>` : ''}</li>`;
+    }).join('');
+    openDialog(`
+      <span class="dialog-icon">${icon('bell')}</span><p class="dialog-eyebrow">WORKSPACE UPDATES</p>
+      <h2 id="dialog-title">Your notifications</h2>
+      ${notices ? `<ul class="guide-steps">${notices}</ul>` : `<p class="notification-empty">${escapeHtml(status || (available ? 'There are no sync alerts to review. Application notifications stay in their own workspaces.' : 'Application notifications stay in their own workspaces. Open an application to review your updates.'))}</p>`}
+      <div class="dialog-actions"><button class="primary-button" type="button" data-action="close-dialog" data-autofocus>Done</button></div>
+    `, mobileQuery.matches && sidebar.contains(trigger) ? menuButton : trigger);
+  }
+
   function openGuide(trigger) {
     openDialog(`
       <span class="dialog-icon">${icon("guide")}</span>
@@ -181,11 +248,11 @@
     if (!user) return;
     openDialog(`
       <div class="profile-detail"><span class="avatar" aria-hidden="true">${escapeHtml(user.fullName?.slice(0,1)||'?')}</span><div><h2 id="dialog-title">${escapeHtml(user.fullName)}</h2><p>${escapeHtml(user.email)}</p></div></div>
-      <p class="dialog-copy">${portalSession.isAdmin?'Workspace administrator':'KIM Communication account'}</p>
-      <div class="preview-notice">Signing out here also ends your connected PMS sessions.</div>
+      <p class="dialog-copy">${portalSession.isAdmin?'Administrator platform':escapeHtml(user.company?.name||'Company belum ditetapkan')}</p>
+      <div class="preview-notice">Signing out here also ends your connected workspace sessions.</div>
       <p id="logout-error" class="dialog-copy" role="alert" hidden></p>
-      <div class="dialog-actions"><button class="primary-button" type="button" data-action="logout" data-autofocus>Sign out all workspaces</button><button class="secondary-button" type="button" data-action="close-dialog">Back</button></div>
-    `, trigger);
+      <div class="dialog-actions"><button class="primary-button" type="button" data-action="logout" data-autofocus>Keluar dari semua aplikasi</button><button class="secondary-button" type="button" data-action="close-dialog">Back</button></div>
+    `, mobileQuery.matches && sidebar.contains(trigger) ? menuButton : trigger);
   }
 
   function openMenu() {
@@ -221,7 +288,7 @@
     const now = new Date();
     const zone = { timeZone: "Asia/Jakarta" };
     $("#current-date").textContent = new Intl.DateTimeFormat("en-GB", {
-      ...zone, weekday: "long", day: "numeric", month: "short", year: "numeric"
+      ...zone, weekday: "long", day: "numeric", month: "long"
     }).format(now);
     $("#current-time").textContent = new Intl.DateTimeFormat("en-GB", {
       ...zone, hour: "2-digit", minute: "2-digit", hour12: false
@@ -232,18 +299,33 @@
   }
 
   document.addEventListener("click", event => {
-    const trigger = event.target.closest("[data-open-app], [data-search-app], [data-action], [data-nav]");
+    const trigger = event.target.closest("[data-open-app], [data-search-app], [data-app-details], [data-action], [data-nav]");
     if (trigger?.matches("[data-open-app]")) return openApplication(trigger.dataset.openApp, trigger);
     if (trigger?.matches("[data-search-app]")) return openApplication(trigger.dataset.searchApp, search);
+    if (trigger?.matches("[data-app-details]")) return openApplicationDetails(trigger.dataset.appDetails, trigger);
     if (trigger?.dataset.nav === "home") {
       closeMenu();
       clearSearch();
+      history.replaceState(null, '', location.pathname + location.search);
+      $$('[data-nav]').forEach(item => { const active = item.dataset.nav === 'home'; item.classList.toggle('active', active); if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current'); });
       window.scrollTo({ top: 0, behavior: "instant" });
+      return;
+    }
+    if (trigger?.dataset.nav === 'applications') {
+      closeMenu();
+      clearSearch();
+      history.replaceState(null, '', '#applications');
+      $$('[data-nav]').forEach(item => { const active = item.dataset.nav === 'applications' && item.classList.contains('nav-item'); item.classList.toggle('active', active); if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current'); });
+      $('#applications').scrollIntoView({ behavior: 'instant', block: 'start' });
+      $('#applications-title').setAttribute('tabindex', '-1');
+      $('#applications-title').focus({ preventScroll: true });
       return;
     }
     switch (trigger?.dataset.action) {
       case "menu": return sidebar.classList.contains("mobile-open") ? closeMenu() : openMenu();
+      case "close-menu": return closeMenu();
       case "guide": return openGuide(trigger);
+      case "notifications": return openNotifications(trigger);
       case "profile": return openProfile(trigger);
       case "logout": return logout(trigger);
       case "close-dialog": return dialog.close();
@@ -331,26 +413,55 @@
     }catch(error){const message=$('#logout-error');message.textContent=error.message;message.hidden=false;button.disabled=false;}
   }
   async function loadSession() {
+    const generation=++sessionGeneration;sessionRequest?.abort();const request=new AbortController();sessionRequest=request;
     try {
-      const response=await fetch('/api/session',{cache:'no-store'});
+      const response=await fetch('/api/session',{cache:'no-store',signal:request.signal});
+      if(generation!==sessionGeneration)return;
       if(response.status===401){location.assign('/login');return;}
       const data=await response.json();
+      if(generation!==sessionGeneration)return;
       if(!response.ok)throw new Error(data.error?.message||'Unable to load your workspace.');
       portalSession=data;
+      window.TagtogSyncAlerts?.setSession({available:data.dataSync?.available===true,companyId:data.user.company?.id,userId:data.user.id});
+      clearTimeout(packageRefreshTimer);
+      const nextBoundary = [data.user.company?.package?.startsAt, data.user.company?.package?.endsAt].map(value => Date.parse(value)).filter(value => Number.isFinite(value) && value > Date.now()).sort((a, b) => a - b)[0];
+      if (nextBoundary) packageRefreshTimer = setTimeout(loadSession, Math.min(2147483647, Math.max(1000, nextBoundary - Date.now() + 100)));
       const name=data.user.fullName||data.user.email;
       $('.profile-copy strong').textContent=name;
-      $('.profile-copy small').textContent=data.isAdmin?'Administrator':'Workspace member';
+      $('.profile-copy small').textContent=data.isAdmin?'Administrator platform':data.user.company?.name||'Company belum ditetapkan';
+      $('.welcome-description').textContent=data.isAdmin?'Kelola company, akun, dan akses aplikasi melalui Users & Access.':data.user.company?`Workspace ${data.user.company.name}. Pilih aplikasi untuk melanjutkan pekerjaan kantor.`:'Minta admin menetapkan company akun ini untuk membuka aplikasi kantor.';
       $('.profile-button').setAttribute('aria-label','Open profile for '+name);
-      $('.profile-button .avatar').textContent=name.slice(0,1).toUpperCase();
+      $('.profile-button .avatar').textContent=name.trim().split(/\s+/).slice(0,2).map(part=>part.slice(0,1)).join('').toUpperCase();
+      $('#welcome-name').textContent=', '+name.trim().split(/\s+/)[0];
+      $('#sidebar-company').textContent=data.isAdmin?'Platform administration':data.user.company?.name||'Company belum ditetapkan';
+      if(data.user.company&&!data.isAdmin) $('.welcome-description').textContent='All your applications. All your work. Right here.';
       $('.welcome-copy .eyebrow').lastChild.textContent='WELCOME BACK, '+name.split(' ')[0].toUpperCase();
       $$('nav [data-open-app]').forEach(button=>{button.hidden=!data.apps.some(app=>app.id===button.dataset.openApp);});
+      $('#application-nav-group').hidden=data.apps.length===0;
       $('#access-nav').hidden=!data.isAdmin;
+      $('#ai-quota-nav').hidden=!data.isAdmin;
+      $('#manage-access-link').hidden=!data.isAdmin;
+      $('#workspace-details').hidden=data.isAdmin;
+      $('#data-sync-nav').hidden=data.dataSync?.available!==true;
+      $('#workspace-nav-label').hidden=!data.isAdmin&&data.dataSync?.available!==true;
+      $('#data-sync-callout').hidden=data.dataSync?.available!==true;
       $('#workspace-error').hidden=true;
+      renderPackage();
       renderApplications();
-      if(!data.apps.length){$('#empty-state h3').textContent='Your workspace is being prepared';$('#empty-state p').textContent='Ask your administrator to give you application access.';}
-    }catch(error){portalSession=null;$('#app-grid').replaceChildren();$('#result-count').textContent='';$('#workspace-error').textContent=error.message;$('#workspace-error').hidden=false;$$('nav [data-open-app]').forEach(button=>{button.hidden=true;});$('#access-nav').hidden=true;}
+      updateNotificationBadge();
+      document.body.dataset.sessionState="ready";
+      $("#nav-loading").hidden=true;
+    }catch(error){if(generation!==sessionGeneration||error.name==='AbortError')return;portalSession=null;window.TagtogSyncAlerts?.setSession(null);clearTimeout(packageRefreshTimer);$('#company-package').hidden=true;$('#company-package').replaceChildren();$('#app-grid').replaceChildren();$('#result-count').textContent='';$('#workspace-error').textContent=error.message;$('#workspace-error').hidden=false;$$('nav [data-open-app]').forEach(button=>{button.hidden=true;});$('#access-nav').hidden=true;$('#ai-quota-nav').hidden=true;$('#manage-access-link').hidden=true;$('#data-sync-nav').hidden=true;$('#workspace-nav-label').hidden=true;$('#data-sync-callout').hidden=true;updateNotificationBadge();}
+    finally{if(sessionRequest===request){sessionRequest=null;if(document.body.dataset.sessionState==="loading"){document.body.dataset.sessionState="failed";$("#nav-loading").hidden=true;}}}
   }
+  const notificationObserver=new MutationObserver(updateNotificationBadge);
+  notificationObserver.observe($('#sync-alert-count'),{childList:true,subtree:true,characterData:true});
+  window.addEventListener('pagehide',()=>{closeMenu(false);sessionGeneration++;sessionRequest?.abort();sessionRequest=null;clearTimeout(packageRefreshTimer);notificationObserver.disconnect();});
+  window.addEventListener('pageshow',event=>{if(event.persisted){notificationObserver.observe($('#sync-alert-count'),{childList:true,subtree:true,characterData:true});document.body.dataset.sessionState='loading';$('#nav-loading').hidden=false;loadSession();}});
   window.addEventListener('focus',loadSession);
+  if(location.hash==="#applications"){
+    $(".main-nav [data-nav]").forEach(item=>{const active=item.dataset.nav==="applications";item.classList.toggle("active",active);if(active)item.setAttribute("aria-current","page");else item.removeAttribute("aria-current");});
+  }
   loadSession();
   updateClock();
   window.setInterval(updateClock, 30000);

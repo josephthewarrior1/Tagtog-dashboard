@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="referrer" content="no-referrer">
+  <title>AI & Kuota — TAGTOG</title>
+  <link rel="icon" href="/assets/tagtog-symbol.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/admin.css">
+  <link rel="stylesheet" href="/ai-quota.css">
+  <link rel="preload" href="/assets/inter-variable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/dm-sans-latin-700.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/theme.css">
+  <script defer src="/ai-quota.js"></script>
+  <script defer src="/portal-shell.js"></script>
+</head>
+<body class="admin-page ai-quota-page">
+  <a class="skip-link" href="#main">Ke konten utama</a>
+  <aside class="sidebar" id="sidebar" aria-label="Navigasi utama" tabindex="-1">
+    <div class="sidebar-mobile-title"><img class="sidebar-wordmark" src="/assets/tagtog-logo.svg" width="148" height="32" alt="TAGTOG"><button class="icon-button" type="button" data-shell-close aria-label="Tutup navigasi"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+    <nav class="portal-global-nav" aria-label="Workspace">
+      <a class="nav-item" href="/"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9"/></svg><span>Home</span></a>
+      <a class="nav-item" href="/#applications"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/></svg><span>Applications</span></a>
+      <p class="nav-label workspace-label">WORKSPACE</p>
+      <a class="nav-item" href="/admin"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3m3-14a3 3 0 0 1 0 6m1 3a5 5 0 0 1 2 4"/></svg><span>Team members</span></a>
+      <a class="nav-item active" href="/admin/ai-quota" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z"/></svg><span>AI & Kuota</span></a>
+    </nav>
+    <div class="sidebar-bottom"><span class="workspace-presence" aria-hidden="true"></span><p>Administrasi workspace</p></div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
+
+  <div class="workspace">
+    <header class="topbar"><a class="brand brand-official" href="/" aria-label="Beranda TAGTOG"><img class="brand-wordmark" src="/assets/tagtog-logo.svg" width="184" height="40" alt="TAGTOG — Technology, Operations, Growth"><img class="brand-symbol" src="/assets/tagtog-symbol.svg" width="32" height="25" alt="" aria-hidden="true"></a><button class="icon-button mobile-menu" type="button" data-shell-menu aria-label="Buka navigasi" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div class="topbar-tools"><span class="portal-breadcrumb">Workspace <span aria-hidden="true">/</span> <strong>AI & Kuota</strong></span><div id="admin-profile" class="admin-profile"></div></div></header>
+    <main id="main" tabindex="-1">
+      <div class="page-intro ai-intro"><div><p class="eyebrow">AI WORKSPACE</p><h1>AI & Kuota</h1><p>Atur koneksi bot PMS dan jatah token tiap kantor serta anggota.</p></div><span class="app-chip"><span aria-hidden="true">✦</span> Bot PMS</span></div>
+      <div id="page-message" class="message" role="status" aria-live="polite" hidden></div>
+      <div id="loading-state" class="loading" role="status">Memeriksa akses administrator…</div>
+      <div id="ai-content" hidden>
+        <nav class="quota-tabs" role="tablist" aria-label="Pengaturan AI">
+          <button id="quota-tab" type="button" role="tab" aria-selected="true" aria-controls="quota-panel" data-ai-tab="quota">Kuota & anggota</button>
+          <button id="connection-tab" type="button" role="tab" aria-selected="false" aria-controls="connection-panel" data-ai-tab="connection" tabindex="-1">Koneksi bot</button>
+          <button id="history-tab" type="button" role="tab" aria-selected="false" aria-controls="history-panel" data-ai-tab="history" tabindex="-1">Riwayat pemakaian</button>
+        </nav>
+
+        <div id="company-context" class="company-context">
+          <label class="field" for="company-select"><span>Company</span><select id="company-select"><option value="">Pilih company</option></select></label>
+          <div class="period-label"><span>Periode token</span><strong id="period-label">—</strong><small>Reset bulanan mengikuti WIB</small></div>
+          <button id="refresh-button" type="button" class="secondary-button">Muat ulang</button>
+        </div>
+
+        <section class="setup-summary" aria-labelledby="setup-summary-title">
+          <div class="setup-summary-heading"><div><p class="eyebrow">BOT PMS YANG SUDAH ADA</p><h2 id="setup-summary-title">Pengaturan bot PMS</h2><p id="setup-summary-copy">Memuat pengaturan koneksi dan kuota.</p></div><button id="setup-open-connection" type="button" class="secondary-button">Atur koneksi bot</button></div>
+          <dl class="setup-checks"><div><dt>Koneksi TAGTOG ke bot</dt><dd id="provider-readiness">—</dd></div><div><dt>Aturan company</dt><dd id="company-readiness">Pilih company</dd></div><div><dt>Aturan anggota</dt><dd id="members-readiness">Pilih company</dd></div></dl>
+          <p class="setup-summary-note">Ringkasan ini membaca pengaturan tersimpan; kondisi layanan bot belum diperiksa. Anggota memakai bot dari PMS setelah login TAGTOG.</p>
+        </section>
+
+        <section id="quota-panel" role="tabpanel" aria-labelledby="quota-tab">
+          <div id="company-empty" class="empty">Pilih company untuk mengatur kuota bot dan batas tiap anggotanya.</div>
+          <div id="company-content" hidden>
+            <article class="quota-ledger" aria-labelledby="ledger-title">
+              <div class="ledger-heading"><div><p class="eyebrow">POOL TOKEN COMPANY</p><h2 id="ledger-title">—</h2></div><span id="company-ai-status" class="badge">—</span></div>
+              <div id="usage-bar" class="usage-bar" role="img" aria-label="Pemakaian token belum dimuat"><span class="usage-used"></span><span class="usage-reserved"></span></div>
+              <dl class="usage-values"><div><dt><i class="legend-dot used" aria-hidden="true"></i>Terpakai</dt><dd id="used-tokens">—</dd></div><div><dt><i class="legend-dot reserved" aria-hidden="true"></i>Dicadangkan</dt><dd id="reserved-tokens">—</dd></div><div><dt><i class="legend-dot remaining" aria-hidden="true"></i>Tersisa</dt><dd id="remaining-tokens">—</dd></div></dl>
+              <p id="quota-debt" class="quota-alert" hidden></p>
+              <p class="ledger-note">Semua anggota memakai pool kantor yang sama. Batas per orang membatasi pemakaiannya di dalam pool ini.</p>
+            </article>
+
+            <form id="company-form" class="ai-card">
+              <input id="company-revision" name="expectedRevision" type="hidden">
+              <div class="card-heading"><div><h2>Kuota kantor</h2><p>Berlaku untuk bot PMS pada company yang dipilih.</p></div><label class="switch-label"><input id="company-enabled" name="enabled" type="checkbox"><span>Aktifkan AI</span></label></div>
+              <div class="ai-form-grid"><label class="field" for="company-limit"><span>Pool kantor per bulan</span><div class="token-input"><input id="company-limit" name="monthlyTokenLimit" type="number" min="0" max="1000000000000" step="1" required inputmode="numeric"><span>token</span></div><small>Total pemakaian semua anggota kantor.</small></label><label class="field" for="default-user-limit"><span>Batas standar tiap orang / bulan</span><div class="token-input"><input id="default-user-limit" name="defaultUserTokenLimit" type="number" min="0" max="1000000000000" step="1" required inputmode="numeric"><span>token</span></div><small>Berlaku untuk semua anggota yang mengikuti standar kantor. Batas khusus tiap akun tetap berlaku.</small></label></div>
+              <div class="card-footer"><p>Nilai <strong>0</strong> berarti tidak mendapat kuota.</p><button type="submit" class="primary-button">Simpan kuota kantor</button></div>
+            </form>
+
+            <article class="ai-card members-card" aria-labelledby="members-title">
+              <div class="card-heading"><div><h2 id="members-title">Batas per anggota</h2><p id="members-count">Anggota dari company yang dipilih.</p></div><label class="search-field"><span class="sr-only">Cari anggota</span><input id="member-search" type="search" placeholder="Cari nama atau email" autocomplete="off"></label></div>
+              <div id="members-table" class="table-wrap"></div>
+            </article>
+          </div>
+        </section>
+
+        <section id="connection-panel" role="tabpanel" aria-labelledby="connection-tab" hidden>
+          <div class="connection-layout">
+            <form id="provider-form" class="ai-card">
+              <input id="provider-revision" name="expectedRevision" type="hidden">
+              <div class="card-heading"><div><h2>Hubungkan bot PMS yang sudah ada</h2><p>TAGTOG memakai layanan bot PMS yang sudah berjalan. Login dan model bot tetap dikelola di layanan tersebut.</p></div><span id="provider-status" class="badge">—</span></div>
+              <dl class="connection-facts"><div><dt>Layanan</dt><dd id="provider-protocol">—</dd></div><div><dt>Model</dt><dd id="provider-model">—</dd></div><div><dt>Endpoint bot tersimpan</dt><dd id="provider-endpoint">—</dd></div><div><dt>Token akses server bot</dt><dd id="key-state">—</dd></div></dl>
+              <label class="switch-label provider-switch"><input id="provider-enabled" name="enabled" type="checkbox"><span>Aktifkan koneksi bot</span></label>
+              <label class="field" for="key-action"><span>Token akses server bot</span><select id="key-action"><option value="keep">Pertahankan token tersimpan</option><option value="replace">Pasang / ganti token akses</option><option value="clear">Hapus token akses</option></select><small>Token ini menghubungkan TAGTOG ke server bot. Kuota token pemakaian diatur terpisah pada tab Kuota & anggota. Token tersimpan tidak ditampilkan kembali.</small></label>
+              <label id="key-input-field" class="field" for="provider-key" hidden><span>Token akses server bot yang sudah ada</span><input id="provider-key" name="apiKey" type="password" autocomplete="new-password" maxlength="8192" spellcheck="false" autocapitalize="off" disabled><small>Masukkan token Bearer layanan bot PMS untuk endpoint di atas. Login bot tetap dilakukan pada layanan bot.</small></label>
+              <label id="key-clear-field" class="confirm-label" hidden><input id="confirm-clear-key" type="checkbox" disabled><span>Hapus token akses yang tersimpan dan nonaktifkan koneksi TAGTOG ke bot.</span></label>
+              <div id="provider-reservation-fields" class="ai-form-grid">
+                <label class="field" for="provider-input-limit"><span>Reservasi input pesan awal</span><div class="token-input"><input id="provider-input-limit" name="maxInputTokens" type="number" min="0" max="1000000" step="1" required inputmode="numeric"><span>token</span></div><small>Memeriksa estimasi pesan awal, bukan seluruh langkah agen. Isi lebih dari 0 untuk mengaktifkan bot.</small></label>
+                <label class="field" for="provider-output-limit"><span>Reservasi output per permintaan</span><div class="token-input"><input id="provider-output-limit" name="maxOutputTokens" type="number" min="0" max="100000" step="1" required inputmode="numeric"><span>token</span></div><small>Cadangan awal; penggunaan akhir agen bisa lebih besar. Isi lebih dari 0 untuk mengaktifkan bot.</small></label>
+              </div>
+              <div class="card-footer"><p id="provider-updated">—</p><button type="submit" class="primary-button">Simpan koneksi bot</button></div>
+            </form>
+            <aside class="connection-guide" aria-label="Cara kerja kuota"><span class="guide-mark" aria-hidden="true">✦</span><h2>Satu koneksi.<br>Jatah tiap kantor.</h2><p>Anggota masuk lewat TAGTOG dan memakai bot dari PMS. Akses aplikasi serta role PMS tetap mengikuti pengaturan yang sudah ada.</p><div class="guide-divider"></div><h3>Memahami reservasi token</h3><p>Kuota memblokir permintaan berikutnya. Satu proses agen dapat melebihi reservasi; penggunaan aktual tetap dicatat.</p><p>Jika status permintaan belum pasti, token tetap dicadangkan sampai diperiksa.</p></aside>
+          </div>
+        </section>
+
+        <section id="history-panel" role="tabpanel" aria-labelledby="history-tab" hidden>
+          <div class="section-heading"><div><h2>Riwayat pemakaian</h2><p id="history-description">Pilih company untuk melihat permintaan bot PMS terbaru.</p></div></div>
+          <div class="notice quota-notice">Kuota memblokir permintaan berikutnya. Satu proses agen dapat melebihi reservasi; penggunaan aktual tetap dicatat. Status <strong>Perlu diperiksa</strong> tetap menahan reservasi token.</div>
+          <div id="history-summary" class="history-summary" hidden></div>
+          <div id="history-table" class="table-wrap"></div>
+        </section>
+      </div>
+      <footer>TAGTOG <span>AI & Kuota · Administrasi workspace</span></footer>
+    </main>
+  </div>
+
+  <dialog id="member-dialog" aria-labelledby="member-dialog-title"><button id="close-member-dialog" class="dialog-close" type="button" aria-label="Tutup pengaturan anggota">×</button><form id="member-form"><h2 id="member-dialog-title">Atur batas anggota</h2><p id="member-dialog-description" class="dialog-intro"></p><input id="member-revision" name="expectedRevision" type="hidden"><div id="member-identity" class="read-only"></div><label class="switch-label member-switch"><input id="member-enabled" name="enabled" type="checkbox"><span>Izinkan akun memakai AI</span></label><label class="field" for="member-limit"><span>Batas per bulan</span><div class="token-input"><input id="member-limit" name="monthlyTokenLimit" type="number" min="0" max="1000000000000" step="1" required inputmode="numeric"><span>token</span></div><small>Tetap mengikuti sisa pool kantor. Nilai 0 berarti tidak mendapat kuota.</small></label><p id="member-error" class="form-error" role="alert"></p><div class="form-actions"><button id="cancel-member-dialog" type="button" class="secondary-button">Batal</button><button type="submit" class="primary-button">Simpan batas anggota</button></div></form></dialog>
+  <dialog id="review-dialog" aria-labelledby="review-dialog-title"><button id="close-review-dialog" class="dialog-close" type="button" aria-label="Tutup pemeriksaan pemakaian">×</button><form id="review-form">
+    <h2 id="review-dialog-title">Periksa pemakaian</h2><p class="dialog-intro">Cocokkan permintaan ini dengan laporan provider sebelum menyelesaikan pemeriksaan.</p>
+    <div id="review-identity" class="read-only"></div>
+    <label class="field" for="review-resolution"><span>Hasil pemeriksaan</span><select id="review-resolution"><option value="settle">Catat pemakaian aktual</option></select></label>
+    <div id="review-usage-fields"><p id="review-usage-note" class="form-hint"></p><div class="ai-form-grid review-token-grid"><label class="field" for="review-input-tokens"><span>Token input aktual</span><input id="review-input-tokens" type="number" min="0" max="1000000000000" step="1" inputmode="numeric" required></label><label class="field" for="review-output-tokens"><span>Token output aktual</span><input id="review-output-tokens" type="number" min="0" max="1000000000000" step="1" inputmode="numeric" required></label></div><label class="field" for="review-total-tokens"><span>Total token aktual</span><input id="review-total-tokens" type="number" min="0" max="1000000000000" step="1" readonly required><small>Jumlah token input dan output. Pemakaian yang tercatat tetap dihitung pada periode asalnya.</small></label></div>
+    <label id="review-release-confirm" class="confirm-label review-release-confirm" hidden><input id="review-not-dispatched" type="checkbox" disabled><span>Provider memastikan permintaan ini belum dijalankan. Saya ingin melepas reservasi tokennya.</span></label>
+    <label class="field" for="review-reference"><span>Referensi pemeriksaan</span><input id="review-reference" type="text" minlength="5" maxlength="160" pattern="[A-Za-z0-9 ._:\/\-]{5,160}" placeholder="ID laporan atau catatan pemeriksaan" autocomplete="off" required><small>Gunakan huruf, angka, spasi, titik, garis miring, titik dua, tanda hubung, atau garis bawah. Jangan isi API key atau percakapan.</small></label>
+    <p id="review-error" class="form-error" role="alert"></p><div class="form-actions"><button id="cancel-review-dialog" type="button" class="secondary-button">Batal</button><button type="submit" class="primary-button">Simpan hasil pemeriksaan</button></div>
+  </form></dialog>
+</body>
+</html>

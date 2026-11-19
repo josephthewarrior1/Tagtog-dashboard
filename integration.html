@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f9fd">
+  <meta name="referrer" content="no-referrer">
+  <title>Data terhubung — TAGTOG</title>
+  <link rel="icon" href="/assets/tagtog-symbol.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="integration.css">
+  <script defer src="classification-ui.js"></script>
+  <script defer src="integration.js"></script>
+  <link rel="preload" href="/assets/inter-variable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/dm-sans-latin-700.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/theme.css">
+  <script defer src="/portal-shell.js"></script>
+</head>
+<body class="integration-page">
+  <a class="skip-link" href="#integration-main">Lewati ke penghubung data</a>
+  <aside class="integration-sidebar" id="sidebar" aria-label="Navigasi workspace" tabindex="-1">
+    <div class="sidebar-mobile-title"><img class="sidebar-wordmark" src="/assets/tagtog-logo.svg" width="148" height="32" alt="TAGTOG"><button class="icon-button" type="button" data-shell-close aria-label="Close navigation"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+    <nav class="portal-global-nav" aria-label="Workspaces">
+      <a class="nav-item" href="/"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9"/></svg><span>Home</span></a>
+      <a class="nav-item" href="/#applications"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/></svg><span>Applications</span></a>
+      <p class="nav-label">WORKSPACE</p>
+      <a class="nav-item" href="/integrations" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8l10-5Zm-10 9 10 5 10-5M2 16l10 5 10-5"/></svg><span>Data terhubung</span></a>
+    </nav>
+    <div class="sidebar-bottom"><span class="workspace-presence" aria-hidden="true"></span><p>Company workspace</p></div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
+  <div class="integration-workspace">
+    <header class="integration-topbar"><a class="brand brand-official" href="/" aria-label="TAGTOG home"><img class="brand-wordmark" src="/assets/tagtog-logo.svg" width="184" height="40" alt="TAGTOG — Technology, Operations, Growth"><img class="brand-symbol" src="/assets/tagtog-symbol.svg" width="32" height="25" alt="" aria-hidden="true"></a><button class="icon-button mobile-menu" type="button" data-shell-menu aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div class="topbar-tools"><span class="portal-breadcrumb">Workspace <span aria-hidden="true">/</span> <strong>Data terhubung</strong></span><div id="integration-profile" class="integration-profile"></div></div></header>
+    <main id="integration-main" class="integration-main" tabindex="-1">
+      <div class="integration-intro"><p class="integration-eyebrow">PMS → EMS → CRM</p><h1>Satu proyek, data terhubung.</h1><p>Hubungkan proyek dengan event dan relasi pesertanya. Periksa rencana perubahan sebelum menjalankannya.</p></div>
+      <div id="integration-message" class="integration-message" role="status" aria-live="polite" hidden></div>
+      <p id="integration-loading" class="integration-loading" role="status">Memuat akses dan proyek kantor…</p>
+      <section id="integration-unavailable" class="integration-empty" hidden><h2>Penghubung data belum tersedia</h2><p id="integration-unavailable-copy"></p><a class="integration-secondary" href="/">Kembali ke workspace</a></section>
+      <div id="integration-content" hidden>
+        <section id="crm-entry" class="integration-panel crm-entry" aria-labelledby="crm-entry-title" hidden><div class="integration-section-heading"><div><p class="integration-eyebrow">DIBUKA DARI CRM</p><h2 id="crm-entry-title">Sinkron melalui TAGTOG</h2></div><a id="crm-return" class="integration-secondary">Kembali ke CRM</a></div><p id="crm-entry-copy" class="integration-hint"></p><p id="crm-entry-status" class="integration-hint" role="status"></p></section>
+        <div class="integration-company"><span class="integration-company-dot" aria-hidden="true"></span><span id="integration-company-name"></span><span>Data kantor yang sedang Anda gunakan</span></div>
+        <div class="integration-rail" aria-label="Alur data"><div class="rail-node rail-pms"><span>PMS</span><strong id="rail-project">Pilih proyek</strong><small>Sumber proyek tetap di PMS</small></div><span class="rail-arrow" aria-hidden="true">→</span><div class="rail-node rail-ems"><span>EMS</span><strong id="rail-ems">Event dan peserta</strong><small>Draf baru atau event pilihan Anda</small></div><span class="rail-arrow" aria-hidden="true">→</span><div class="rail-node rail-crm"><span>CRM</span><strong id="rail-crm">Event dan relasi</strong><small>Kontak diperiksa sebelum ditautkan</small></div></div>
+        <form id="integration-form" novalidate>
+          <section class="integration-panel source-panel" aria-labelledby="source-title">
+            <div class="integration-section-heading"><div><p class="integration-eyebrow">MULAI DARI PROYEK</p><h2 id="source-title">Proyek PMS</h2></div><button id="refresh-projects" class="integration-text-button" type="button">Muat ulang proyek</button></div>
+            <label class="integration-field" for="integration-project"><span>Proyek yang akan dihubungkan</span><select id="integration-project" required disabled><option value="">Pilih proyek PMS</option></select></label>
+            <p id="project-loading" class="integration-hint" role="status" hidden>Memuat event dan pilihan untuk proyek ini…</p>
+            <div id="project-summary" class="project-summary" hidden></div>
+            <p id="projects-empty" class="integration-hint" hidden>Belum ada proyek yang dapat Anda kelola. Buat proyek di PMS atau minta hak mengelola proyek. <a href="/launch/pms">Buka PMS →</a></p>
+          </section>
+          <fieldset id="integration-settings" disabled>
+            <legend class="sr-only">Event dan data tujuan</legend>
+            <div class="integration-targets">
+              <section class="integration-panel target-ems" aria-labelledby="ems-title"><div class="integration-section-heading"><div><span class="app-tag tag-ems">EMS</span><h2 id="ems-title">Event tujuan</h2></div><span id="ems-binding" class="integration-badge" hidden>Sudah terhubung</span></div><label class="integration-field" for="ems-target"><span>Event EMS</span><select id="ems-target"><option value="">Buat event draf baru</option></select></label><div id="ems-account" class="integration-hint"></div><p id="ems-binding-note" class="integration-hint" hidden></p><p class="integration-hint">Event baru disimpan sebagai draf. Memilih event lama menghubungkannya dengan proyek ini.</p></section>
+              <section class="integration-panel target-crm" aria-labelledby="crm-title"><div class="integration-section-heading"><div><span class="app-tag tag-crm">CRM</span><h2 id="crm-title">Event dan pelanggan</h2></div><span id="crm-binding" class="integration-badge" hidden>Sudah terhubung</span></div><label class="integration-field" for="crm-target"><span>Event CRM</span><select id="crm-target"><option value="">Buat event CRM baru</option></select></label><label class="integration-field" for="crm-destination"><span>Jenis data pada event CRM</span><select id="crm-destination" aria-describedby="crm-destination-help"><option value="">Pilih jenis data CRM</option><option value="PARTICIPANT">Database Peserta</option><option value="COMPANY">Database Perusahaan</option></select></label><p id="crm-destination-help" class="integration-hint">Pilih jenis data untuk event baru. Event yang sudah ada mengikuti jenis yang disimpan di CRM.</p><label class="integration-field" for="customer-search"><span>Cari perusahaan pelanggan CRM (opsional)</span><input id="customer-search" type="search" placeholder="Ketik minimal 2 karakter nama pelanggan" autocomplete="off" aria-describedby="customer-search-status"></label><p id="customer-search-status" class="integration-hint" role="status"></p><label class="integration-field" for="crm-customer"><span>Perusahaan pelanggan yang dipilih</span><select id="crm-customer"><option value="">Tanpa perusahaan pelanggan</option></select></label><p class="integration-hint">Pilih pelanggan secara eksplisit. Data pelanggan lama tetap dipertahankan.</p></section>
+            </div>
+            <section class="integration-panel" aria-labelledby="schedule-title"><div class="integration-section-heading"><div><p class="integration-eyebrow">JADWAL EVENT</p><h2 id="schedule-title">Waktu pelaksanaan</h2></div><span class="integration-badge">WIB · UTC+7</span></div><p id="schedule-help" class="integration-hint">Tanggal PMS dapat menjadi awal rencana. Tentukan jam pelaksanaan event sebelum memeriksa perubahan.</p><div id="schedule-existing" class="schedule-existing" hidden></div><div id="schedule-inputs" class="schedule-grid"><label class="integration-field" for="sync-start-date"><span>Tanggal mulai</span><input id="sync-start-date" type="date" required></label><label class="integration-field" for="sync-start-time"><span>Jam mulai (WIB)</span><input id="sync-start-time" type="time" step="0.001" required></label><label class="integration-field" for="sync-end-date"><span>Tanggal selesai</span><input id="sync-end-date" type="date" required></label><label class="integration-field" for="sync-end-time"><span>Jam selesai (WIB)</span><input id="sync-end-time" type="time" step="0.001" required></label></div></section>
+          </fieldset>
+          <section id="classification-panel" class="integration-panel" aria-labelledby="classification-title" hidden>
+            <div class="integration-section-heading"><div><p class="integration-eyebrow">PILIH SEKALI · EVENT LAMA</p><h2 id="classification-title">Tentukan jenis data event CRM</h2></div></div>
+            <p class="integration-hint">Event yang sudah terhubung ini belum memiliki jenis data. Administrator memilih Database Perusahaan atau Database Peserta, memeriksa dampaknya, lalu menyimpan pilihan. Pilihan disimpan untuk event ini dan dipakai sync berikutnya.</p>
+            <label class="integration-field" for="classification-destination"><span>Jenis data event lama</span><select id="classification-destination"><option value="">Pilih jenis data</option><option value="PARTICIPANT">Database Peserta</option><option value="COMPANY">Database Perusahaan</option></select></label>
+            <button id="classification-preview" class="integration-secondary" type="button" disabled>Periksa dampak jenis data</button>
+            <p id="classification-impact" class="integration-hint classification-impact"></p>
+            <p id="classification-status" class="integration-hint classification-impact" role="status" aria-live="polite"></p>
+            <label class="auto-sync-choice" for="classification-accept"><input id="classification-accept" type="checkbox" disabled><span>Saya sudah meninjau dampak dan memilih jenis data event ini.</span></label>
+            <button id="classification-apply" class="integration-primary" type="button" disabled>Simpan jenis data event</button>
+          </section>
+          <div class="integration-review-action"><p>Proyek, tugas, dan anggota PMS tetap tersimpan. Data yang sudah diubah manual akan ditandai jika perlu ditinjau.</p><button id="preview-sync" class="integration-primary" type="submit" disabled>Periksa rencana perubahan <span aria-hidden="true">→</span></button></div>
+        </form>
+        <section id="sync-preview" class="integration-panel integration-preview" aria-labelledby="preview-title" hidden><div class="integration-section-heading"><div><p class="integration-eyebrow">TINJAU SEBELUM MENJALANKAN</p><h2 id="preview-title">Rencana perubahan</h2></div><span id="preview-expiry" class="integration-hint"></span></div><div id="preview-summary"></div><div id="preview-conflicts"></div><div id="contact-resolutions"></div><p id="preview-state" class="integration-hint" role="status"></p><div class="preview-actions"><button id="preview-again" class="integration-secondary" type="button">Periksa ulang rencana</button><button id="apply-sync" class="integration-primary" type="button" disabled>Hubungkan &amp; sinkronkan</button></div></section>
+        <section id="sync-job" class="integration-panel integration-job" aria-labelledby="job-title" hidden><div class="integration-section-heading"><div><p class="integration-eyebrow">HASIL PROSES</p><h2 id="job-title">Menghubungkan data</h2></div><span id="job-status" class="integration-badge"></span></div><p id="job-message" role="status" aria-live="polite"></p><div id="job-phases"></div><div class="job-actions"><button id="refresh-job" class="integration-secondary" type="button">Muat ulang status</button><button id="retry-sync" class="integration-primary" type="button" hidden>Muat ulang &amp; periksa lagi</button></div></section>
+        <section id="background-sync-panel" class="integration-panel background-sync-panel" aria-labelledby="background-title" hidden>
+          <div class="integration-section-heading"><div><p class="integration-eyebrow">PROYEK TERHUBUNG · PER KANTOR</p><h2 id="background-title">Sinkron latar belakang</h2></div><span id="background-status" class="integration-badge">Memuat status</span></div>
+          <label class="auto-sync-choice" for="background-sync"><input id="background-sync" type="checkbox" disabled aria-describedby="background-help background-message"><span>Sinkron latar belakang kantor</span></label>
+          <p id="background-help" class="integration-hint">Aktifkan khusus untuk proyek ini setelah PMS, EMS, dan CRM terhubung. Perubahan diperiksa setiap 60 detik, tetap berjalan setelah Anda keluar dari TAGTOG selama server lokal dan ketiga aplikasi aktif, lalu dilanjutkan saat portal dimulai ulang.</p>
+          <p id="background-message" class="integration-hint" role="status" aria-live="polite"></p>
+          <dl id="background-details" class="background-details" hidden><div><dt>Pemeriksaan berikutnya</dt><dd id="background-next">—</dd></div><div><dt>Percobaan</dt><dd id="background-attempt">0 / 5</dd></div><div><dt>Terakhir diperiksa</dt><dd id="background-last-checked">Belum ada</dd></div><div><dt>Terakhir berhasil</dt><dd id="background-last-success">Belum ada</dd></div></dl>
+          <p class="integration-hint">Gangguan sementara dicoba ulang dengan jeda, maksimal 5 percobaan. Konflik data atau akses yang berubah perlu diperiksa sebelum diaktifkan kembali. Proses ini tidak membuat proyek baru secara otomatis.</p>
+          <div class="background-actions"><button id="background-check" class="integration-secondary" type="button" disabled>Periksa sekarang</button><button id="background-retry" class="integration-primary" type="button" hidden>Coba lagi</button></div>
+          <div class="background-history-heading"><h3>Aktivitas latar belakang proyek ini</h3><button id="background-refresh" class="integration-text-button" type="button">Muat ulang status</button></div>
+          <div id="background-history"><p class="integration-hint">Belum ada aktivitas latar belakang.</p></div>
+        </section>
+        <section id="auto-sync-panel" class="integration-panel auto-sync-panel" aria-labelledby="auto-title" hidden><div class="integration-section-heading"><div><p class="integration-eyebrow">SETELAH PROYEK TERHUBUNG</p><h2 id="auto-title">Ikuti perubahan berikutnya</h2></div><span id="auto-status" class="integration-badge">Tidak aktif</span></div><label class="auto-sync-choice" for="auto-sync"><input id="auto-sync" type="checkbox"><span>Sinkron otomatis selama sesi TAGTOG aktif</span></label><p id="auto-message" class="integration-hint" role="status"></p><p id="auto-background-note" class="integration-hint" hidden>Sinkron latar belakang kantor sedang diaktifkan untuk proyek ini. Pengaturan selama sesi dinonaktifkan agar proses tidak berjalan bersamaan.</p><p class="integration-hint">Perubahan diperiksa setiap 60 detik. Proses dijeda jika akses berakhir atau data perlu ditinjau. Aktifkan kembali setelah masuk ulang atau layanan dimulai ulang.</p><p id="auto-last-checked" class="integration-hint"></p><button id="auto-check" class="integration-secondary" type="button" disabled>Periksa sekarang</button></section>
+        <section class="integration-panel history-panel" aria-labelledby="history-title"><div class="integration-section-heading"><div><p class="integration-eyebrow">AKTIVITAS ANDA</p><h2 id="history-title">Riwayat penghubung data</h2></div><button id="refresh-history" class="integration-text-button" type="button">Muat ulang riwayat</button></div><div id="sync-history"><p class="integration-hint">Belum ada proses yang ditampilkan.</p></div></section>
+      </div>
+      <footer class="integration-footer"><span>TAGTOG · KIM Communication</span><span>Satu kantor. Proyek, event, dan relasi yang sesuai.</span></footer>
+    </main>
+  </div>
+</body>
+</html>
