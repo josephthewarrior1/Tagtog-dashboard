@@ -68,6 +68,8 @@
   };
   const recordId = value => String(numericId(value));
   const userName = user => user.fullName || user.name || user.email || `Account ${user.id}`;
+  const canConfigureOfficeAdmin = user => state.session?.officeOwnerOnCreate===true && Boolean(user.company?.id) &&
+    user.actorType!=='SERVICE' && user.platformAdmin!==true && !user.roles?.some(role => (role.code || role)==='SUPER_ADMIN');
   const roleName = role => role.name || role.code || `Role ${role.id}`;
   const dateText = value => value && Number.isFinite(new Date(value).getTime()) ? new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(value)) : '—';
   const isOwnUser = user => String(user.id) === String(state.session?.user?.id);
@@ -137,8 +139,8 @@
       finally { form.removeAttribute('aria-busy'); controls.forEach((control, index) => control.disabled = wasDisabled[index]); }
     });
   }
-  function formActions(label = 'Save changes') {
-    return element('div', { class: 'form-actions' }, button('Cancel', closeDialog), element('button', { type: 'submit', class: 'primary-button' }, label));
+  function formActions(label = 'Save changes', cancelLabel = 'Cancel') {
+    return element('div', { class: 'form-actions' }, button(cancelLabel, closeDialog), element('button', { type: 'submit', class: 'primary-button' }, label));
   }
 
   const packageState = value => ({ ACTIVE: 'Aktif', SCHEDULED: 'Belum mulai', EXPIRED: 'Masa aktif habis', SUSPENDED: 'Ditangguhkan' }[value?.effectiveStatus] || 'Belum ada paket');
@@ -243,7 +245,7 @@
         element('td', {}, element('div', { class: 'badges' }, (user.roles || []).length ? user.roles.map(role => badge(role.name || role.code)) : badge('Unassigned'))),
         element('td', {}, badge(user.status || 'UNKNOWN', status ? 'active' : 'inactive')),
         element('td', {}, dateText(user.lastLoginAt)),
-        element('td', {}, element('div', { class: 'cell-actions' }, companyAction, button('Assign roles', () => assignUserRoles(user), 'text-button'), statusAction))
+        element('td', {}, element('div', { class: 'cell-actions' }, companyAction, button('Assign roles', () => assignUserRoles(user), 'text-button'), canConfigureOfficeAdmin(user) ? button('Pengelola Akun Kantor', () => editOfficeAdmin(user), 'text-button') : null, statusAction))
       );
     });
     $('#users-table').replaceChildren(rows.length ? table(['Account', 'Company', 'Roles', 'Status', 'Last sign-in', 'Actions'], rows) : empty(query || state.companyFilter !== 'all' ? 'Tidak ada akun yang cocok dengan pencarian dan company ini.' : 'No central accounts found.'));
@@ -284,13 +286,75 @@
         element('td', {}, badge(company.status === 'ACTIVE' ? 'Aktif' : 'Tidak aktif', company.status === 'ACTIVE' ? 'active' : 'inactive')),
         element('td', { class: 'company-package-cell' }, company.package ? [element('strong', {}, company.package.name), element('div', { class: 'badges package-badges' }, (company.package.applications || []).length ? company.package.applications.map(code => badge(code)) : badge('Tanpa aplikasi', 'unassigned')), element('small', {}, badge(packageState(company.package), company.package.active ? 'active' : 'inactive'))] : badge('Belum ada paket', 'unassigned')),
         element('td', {}, company.package ? [element('strong', {}, packageDate(company.package.endsAt)), element('small', {}, 'Mulai ' + packageDate(company.package.startsAt))] : '—'),
-        element('td', {}, element('div', { class: 'cell-actions' }, button('Atur paket', () => editCompanyPackage(company), 'text-button'), button('Lihat anggota', () => showCompanyMembers(company), 'text-button'), button('Edit company', () => editCompany(company), 'text-button'))));
+        element('td', {}, element('div', { class: 'cell-actions' }, button('Atur paket', () => editCompanyPackage(company), 'text-button'), button('Lihat anggota', () => showCompanyMembers(company), 'text-button'), button('Edit company', () => editCompany(company), 'text-button'), state.session?.officeStaffCreationSettings===true ? button('Atur slot pembuatan akun', () => editStaffCreationLimit(company), 'text-button') : null)));
     });
     $('#companies-table').replaceChildren(rows.length ? table(['Company', 'Anggota', 'Status kantor', 'Paket & aplikasi', 'Masa aktif sampai', 'Actions'], rows) : empty(query ? 'Tidak ada company yang cocok.' : 'Belum ada company. Tambahkan kantor, lalu pilih company untuk akun anggotanya.'));
+  }
+  async function editStaffCreationLimit(company) {
+    const title = 'Atur slot pembuatan akun';
+    const url = `/api/admin/companies/${recordId(company.id)}/staff-creation`;
+    const content = element('div', {role:'status'}, 'Memuat slot akun…');
+    const version = openDialog(title, company.name, content);
+    const current = () => dialog.open && version === dialogVersion;
+    try {
+      const quota = await api(url);
+      if (!current()) return;
+      if (!(quota?.limit === null || Number.isSafeInteger(quota?.limit)) || !Number.isSafeInteger(quota.used)) {
+        throw new Error('Jumlah slot akun belum bisa diperiksa.');
+      }
+      const limit = field('Batas akun aktif', 'input', {
+        type:'number', min:0, max:100000, step:1, required:true, value:quota.limit ?? '',
+      });
+      const unlimited = check('Tanpa batas', quota.limit === null);
+      function updateLimitField() { limit.input.disabled = unlimited.input.checked; }
+      unlimited.input.addEventListener('change', updateLimitField);
+      updateLimitField();
+      const usage = element('p', {class:'form-hint'}, `${quota.used} akun aktif, termasuk pengelola akun kantor.`);
+      const hint = element('p', {class:'form-hint'}, 'Isi 0 untuk menutup pembuatan akun oleh pengelola kantor.');
+      const form = element('form', {}, usage, unlimited.view, limit.view, hint, formActions('Simpan', 'Batal'));
+      wireForm(form, async () => {
+        const next = unlimited.input.checked ? null : limit.input.valueAsNumber;
+        const saved = await api(url, 'PUT', {limit:next});
+        if (saved?.limit !== next) throw new Error('Perubahan slot akun belum terkonfirmasi.');
+        if (current()) closeDialog();
+        notify(`Batas akun aktif untuk ${company.name} disimpan.`);
+      });
+      content.removeAttribute('role');
+      content.replaceChildren(form);
+      (limit.input.disabled ? unlimited.input : limit.input).focus();
+    } catch (error) {
+      if (!current()) return;
+      content.replaceChildren(element('p', {class:'form-error'}, error.status === 404
+        ? 'Pengaturan slot akun belum tersedia untuk kantor ini.' : error.message),
+      button('Coba lagi', () => editStaffCreationLimit(company)), button('Tutup', closeDialog));
+    }
   }
   function editCompany(company = null) {
     const name = field('Nama company', 'input', { required: true, maxlength: 160, value: company?.name || '', autocomplete: 'organization' });
     const code = field('Kode company', 'input', { required: true, maxlength: 64, pattern: '[A-Za-z0-9][A-Za-z0-9_\\-]{0,63}', value: company?.code || '', placeholder: 'KIM_COMMUNICATION', autocomplete: 'off' });
+    if (!company && state.session?.officeOwnerOnCreate === true) {
+      const ownerName = field('Nama owner', 'input', { required:true, maxlength:160, autocomplete:'off' });
+      const ownerEmail = field('Email owner', 'input', { type:'email', required:true, maxlength:320, autocomplete:'off' });
+      const password = field('Password awal owner', 'input', { type:'password', required:true, minlength:8, maxlength:72, autocomplete:'new-password' });
+      const ownerGroup = element('fieldset', {}, element('legend', {}, 'Akun owner pertama'),
+        ownerName.view, ownerEmail.view, password.view);
+      const form = element('form', {}, name.view, code.view, ownerGroup, formActions('Buat kantor dan owner', 'Batal'));
+      wireForm(form, async () => {
+        if (new TextEncoder().encode(password.input.value).length > 72) {
+          throw new Error('Password terlalu panjang. Coba kurangi beberapa karakter, terutama emoji atau simbol khusus.');
+        }
+        await api('/api/admin/companies/with-owner', 'POST', {
+          company:{name:name.input.value.trim(), code:code.input.value.trim(), status:'ACTIVE'},
+          owner:{fullName:ownerName.input.value.trim(), email:ownerEmail.input.value.trim(), password:password.input.value},
+        });
+        password.input.value = '';
+        closeDialog();
+        notify('Kantor dan akun owner dibuat. Atur paket kantor untuk membuka akses aplikasi.');
+        await reloadBase().catch(failure);
+      });
+      openDialog('Buat kantor dan owner', 'Owner langsung bisa masuk TAGTOG sebagai Pengelola Akun Kantor.', form);
+      return;
+    }
     const status = field('Status company', 'select', { value: company?.status || 'ACTIVE' }, [element('option', { value: 'ACTIVE' }, 'Aktif'), element('option', { value: 'SUSPENDED' }, 'Tidak aktif')]);
     const form = element('form', {}, name.view, code.view, element('p', { class: 'form-hint' }, 'Gunakan kode unik dengan 1–64 karakter: huruf, angka, garis bawah, atau tanda hubung.'), status.view, element('p', { class: 'form-hint' }, 'Company tidak aktif menolak akses aplikasi seluruh anggota. Hak tindakan akun diatur di masing-masing aplikasi.'), formActions(company ? 'Simpan company' : 'Tambah company'));
     wireForm(form, async () => {
@@ -299,6 +363,53 @@
       await reloadBase().catch(failure);
     });
     openDialog(company ? 'Edit company' : 'Tambah company', 'Identitas kantor untuk mengelompokkan akun anggotanya.', form);
+  }
+  async function editOfficeAdmin(user) {
+    const url = '/api/admin/office-admins/' + recordId(user.id);
+    const content = element('div', { role: 'status' }, 'Memuat pengaturan pengelola akun kantor…');
+    const version = openDialog('Pengelola Akun Kantor', `${userName(user)} · ${user.company.name}`, content);
+    const isCurrent = () => dialog.open && version === dialogVersion;
+    try {
+      const response = await api(url);
+      if (!isCurrent()) return;
+      const current = response?.data ?? response;
+      if (typeof current?.enabled !== 'boolean') throw new Error('Status pengelola akun kantor belum bisa diperiksa.');
+      const canGrant = user.status === 'ACTIVE' && user.company.status === 'ACTIVE';
+      const setting = check('Izinkan kelola staf kantor', current.enabled,
+        'Pengelola dapat membuat dan menonaktifkan akun staf serta memilih aplikasi sesuai paket kantornya.');
+      setting.input.disabled = !canGrant && !current.enabled;
+      const actions = formActions('Simpan', 'Batal');
+      const submit = actions.querySelector('button[type=submit]');
+      submit.disabled = true;
+      setting.input.addEventListener('change', () => {
+        submit.disabled = setting.input.checked === current.enabled;
+      });
+      const activationHint = setting.input.disabled ? element('p', { class: 'form-hint' },
+        'Akun dan kantor perlu aktif untuk memberikan izin ini.') : null;
+      const form = element('form', {}, setting.view, activationHint, actions);
+      wireForm(form, async () => {
+        const enabled = setting.input.checked;
+        if (enabled === current.enabled) return;
+        setting.input.disabled = true;
+        try {
+          const saved = await api(url, 'PUT', { enabled, expectedCompanyId: numericId(user.company.id) });
+          if ((saved?.data ?? saved)?.enabled !== enabled) throw new Error('Perubahan pengelola akun kantor belum terkonfirmasi.');
+          if (isCurrent()) closeDialog();
+          notify(enabled
+            ? `${userName(user)} ditetapkan sebagai pengelola akun ${user.company.name}.`
+            : `Izin kelola akun kantor ${userName(user)} dicabut.`);
+        } finally {
+          setting.input.disabled = false;
+        }
+      });
+      content.removeAttribute('role');
+      content.replaceChildren(form);
+      setting.input.focus({ preventScroll: true });
+    } catch (error) {
+      if (!isCurrent()) return;
+      content.removeAttribute('role');
+      content.replaceChildren(element('p', { class: 'form-error', role: 'alert' }, error.message));
+    }
   }
   function assignCompany(user) {
     const company = companySelect('Company akun', user.company?.id);

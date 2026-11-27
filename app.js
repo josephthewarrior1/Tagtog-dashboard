@@ -439,11 +439,12 @@
       $$('nav [data-open-app]').forEach(button=>{button.hidden=!data.apps.some(app=>app.id===button.dataset.openApp);});
       $('#application-nav-group').hidden=data.apps.length===0;
       $('#access-nav').hidden=!data.isAdmin;
+      $('#office-nav').hidden=data.officeAdmin!==true;
       $('#ai-quota-nav').hidden=!data.isAdmin;
       $('#manage-access-link').hidden=!data.isAdmin;
       $('#workspace-details').hidden=data.isAdmin;
       $('#data-sync-nav').hidden=data.dataSync?.available!==true;
-      $('#workspace-nav-label').hidden=!data.isAdmin&&data.dataSync?.available!==true;
+      $('#workspace-nav-label').hidden=!data.isAdmin&&data.officeAdmin!==true&&data.dataSync?.available!==true;
       $('#data-sync-callout').hidden=data.dataSync?.available!==true;
       $('#workspace-error').hidden=true;
       renderPackage();
@@ -451,7 +452,7 @@
       updateNotificationBadge();
       document.body.dataset.sessionState="ready";
       $("#nav-loading").hidden=true;
-    }catch(error){if(generation!==sessionGeneration||error.name==='AbortError')return;portalSession=null;window.TagtogSyncAlerts?.setSession(null);clearTimeout(packageRefreshTimer);$('#company-package').hidden=true;$('#company-package').replaceChildren();$('#app-grid').replaceChildren();$('#result-count').textContent='';$('#workspace-error').textContent=error.message;$('#workspace-error').hidden=false;$$('nav [data-open-app]').forEach(button=>{button.hidden=true;});$('#access-nav').hidden=true;$('#ai-quota-nav').hidden=true;$('#manage-access-link').hidden=true;$('#data-sync-nav').hidden=true;$('#workspace-nav-label').hidden=true;$('#data-sync-callout').hidden=true;updateNotificationBadge();}
+    }catch(error){if(generation!==sessionGeneration||error.name==='AbortError')return;portalSession=null;window.TagtogSyncAlerts?.setSession(null);clearTimeout(packageRefreshTimer);$('#company-package').hidden=true;$('#company-package').replaceChildren();$('#app-grid').replaceChildren();$('#result-count').textContent='';$('#workspace-error').textContent=error.message;$('#workspace-error').hidden=false;$$('nav [data-open-app]').forEach(button=>{button.hidden=true;});$('#access-nav').hidden=true;$('#office-nav').hidden=true;$('#ai-quota-nav').hidden=true;$('#manage-access-link').hidden=true;$('#data-sync-nav').hidden=true;$('#workspace-nav-label').hidden=true;$('#data-sync-callout').hidden=true;updateNotificationBadge();}
     finally{if(sessionRequest===request){sessionRequest=null;if(document.body.dataset.sessionState==="loading"){document.body.dataset.sessionState="failed";$("#nav-loading").hidden=true;}}}
   }
   const notificationObserver=new MutationObserver(updateNotificationBadge);

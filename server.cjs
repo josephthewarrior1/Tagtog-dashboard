@@ -14,8 +14,54 @@ const {createAiHttp,AiHttpError}=require('./ai-http.cjs');
 function crmHandoff(url,required=false){try{return parseCrmHandoff(url,required);}catch(error){throw new HttpError(400,error.message);}}
 
 class HttpError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, code) { super(message); this.status = status; this.code = code; }
 }
+
+const officeStaffRoute = /^\/api\/office\/staff(?:\/([1-9]\d*)\/(status|package-access))?$/;
+const packageAccessCodes = new Set(['CRM','PMS','EMS']);
+const normalizeEmail = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
+const validLookupEmail = value => value.length <= 320 && /^[^\s@\u0000-\u001f\u007f-\u009f]+@[^\s@\u0000-\u001f\u007f-\u009f]+\.[^\s@\u0000-\u001f\u007f-\u009f]+$/u.test(value);
+const isOfficeAdmin = user => user?.status === 'ACTIVE' && activeCompany(user) !== null && user.officeAdmin === true;
+function readPackageAccess(value) {
+  const mode=value?.mode, applications=value?.applications;
+  if (!['FOLLOW_PACKAGE','RESTRICTED'].includes(mode)||!Array.isArray(applications)
+      || applications.some(code=>!packageAccessCodes.has(code))||new Set(applications).size!==applications.length
+      || (mode==='FOLLOW_PACKAGE'&&applications.length!==0)) {
+    throw new HttpError(400,'Pilih aturan akses aplikasi akun yang valid.');
+  }
+  return {mode,applications:[...applications].sort()};
+}
+function validatedStaffCreation(result) {
+  const {limit,used,remaining}=result||{};
+  if (!Number.isSafeInteger(used)||used<0 || (limit===null
+    ? remaining!==null
+    : !Number.isSafeInteger(limit)||limit<0||limit>100000||remaining!==Math.max(0,limit-used))) {
+    throw new HttpError(502,'IAM belum mengonfirmasi jumlah akun kantor.');
+  }
+  return {limit,used,remaining};
+}
+function readCompanyWithOwner(body) {
+  const {company,owner}=body;
+  if (Object.keys(body).sort().join(',')!=='company,owner' || !company || !owner ||
+      Object.keys(company).sort().join(',')!=='code,name,status' ||
+      Object.keys(owner).sort().join(',')!=='email,fullName,password') {
+    throw new HttpError(400,'Isi data kantor dan akun owner pertama.');
+  }
+  const code=typeof company.code==='string' ? company.code.trim() : '';
+  const name=typeof company.name==='string' ? company.name.trim() : '';
+  const email=normalizeEmail(owner.email);
+  const fullName=typeof owner.fullName==='string' ? owner.fullName.trim() : '';
+  const {password}=owner;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(code) || !name || name.length>160 || company.status!=='ACTIVE') {
+    throw new HttpError(400,'Periksa nama dan kode kantor baru.');
+  }
+  if (!validLookupEmail(email) || !fullName || fullName.length>160 ||
+      typeof password!=='string' || !password.trim() || password.length<8 || Buffer.byteLength(password)>72) {
+    throw new HttpError(400,'Periksa nama, email, dan password awal owner. Gunakan 8 karakter atau lebih dengan ukuran maksimal 72 byte.');
+  }
+  return {company:{code:code.toUpperCase(),name,status:'ACTIVE'},owner:{email,fullName,password}};
+}
+
 const randomId = () => crypto.randomBytes(32).toString('base64url');
 const json = (res, status, data) => {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
@@ -96,6 +142,8 @@ function createPortalServer(options={}) {
   if (config.crmEnabled && (config.crmEnabled !== true || config.crmSsoClientId === config.ssoClientId || config.crmCallbackUri !== config.crmFrontendUrl+'/api/tagtog/callback')) throw new Error('Invalid CRM client registration');
   if (config.emsEnabled && (config.emsEnabled !== true || !config.emsSsoClientId || [config.ssoClientId, config.crmEnabled && config.crmSsoClientId].includes(config.emsSsoClientId) || config.emsCallbackUri !== config.emsFrontendUrl+'/api/tagtog/callback')) throw new Error('Invalid EMS client registration');
   config.applicationCatalog=applicationCatalog(config);
+  if (config.officeOwnerOnCreate !== undefined && typeof config.officeOwnerOnCreate !== 'boolean') throw new Error('Invalid first owner configuration');
+  const officeTools = config.officeOwnerOnCreate === true;
   const aiQuota=config.aiQuota?createAiQuotaService({stateDirectory:config.aiQuota.stateDirectory,allowedBaseUrls:config.aiQuota.allowedBaseUrls,fetch:config.fetch}):null;
   const aiHttp=createAiHttp({settings:config.aiQuota,catalog:config.applicationCatalog,iamOrigin:config.iamBaseUrl,fetch:config.fetch,service:aiQuota});
   const secure=new URL(config.portalOrigin).protocol==='https:';
@@ -120,7 +168,14 @@ function createPortalServer(options={}) {
     let payload=null;
     if (response.status!==204) {try {payload=await response.json();} catch {if(response.ok)throw new HttpError(502,'The sign-in service returned an invalid response.');}}
     if (!response.ok) {
-      const conflict=/^\/api\/companies\/[1-9]\d*\/package$/.test(endpoint)?'Paket sudah diubah admin lain. Muat ulang paket sebelum menyimpan.':endpoint.startsWith('/api/companies')?'Kode company sudah digunakan atau company masih memiliki anggota.': 'This account needs an explicit link to the correct existing application user.';
+      if (response.status===409 && ['OFFICE_STAFF_LIMIT_REACHED','PACKAGE_INACTIVE'].includes(payload?.error?.code)) {
+        const {code}=payload.error;
+        const message=code==='PACKAGE_INACTIVE'
+          ? 'Paket perlu aktif sebelum membuat akun staf.'
+          : endpoint.endsWith('/staff-creation') ? 'Batas slot tidak boleh lebih kecil dari jumlah akun aktif.' : 'Slot akun kantor sudah penuh.';
+        throw new HttpError(409,message,code);
+      }
+      const conflict=endpoint==='/api/companies/with-owner'?'Kode kantor atau email owner sudah digunakan. Periksa akun dan kantor yang ada.':/^\/api\/companies\/[1-9]\d*\/package$/.test(endpoint)?'Paket sudah diubah admin lain. Muat ulang paket sebelum menyimpan.':endpoint.startsWith('/api/companies')?'Kode company sudah digunakan atau company masih memiliki anggota.': 'This account needs an explicit link to the correct existing application user.';
       const message=response.status===401?'Your sign-in details or session are not valid.':response.status===403?'You do not have permission for this action.':response.status===409?conflict:response.status===400?'Please check the entered details.':'The request could not be completed.';
       throw new HttpError([400,401,403,404,409,422,429].includes(response.status)?response.status:502,message);
     }
@@ -149,11 +204,95 @@ function createPortalServer(options={}) {
     if (admin && !isAdmin(session.user)) throw new HttpError(403,'Administrator access is required.');
     return session;
   }
+  async function manageOfficeStaff(request,res,url,target) {
+    if (!target) throw new HttpError(404,'Unknown office user-management action.');
+    const session=await authenticate(request,res);
+    if (!isOfficeAdmin(session.user)) {
+      throw new HttpError(403,'Akses ini memerlukan admin kantor yang aktif.');
+    }
+    const endpoint=url.pathname;
+    const [,rawId,action]=target;
+    if (url.search || (rawId && !Number.isSafeInteger(Number(rawId)))) {
+      throw new HttpError(400,'Permintaan pengguna kantor tidak valid.');
+    }
+    if (!(rawId ? request.method==='PUT' : ['GET','POST'].includes(request.method))) {
+      throw new HttpError(405,'Method not allowed.');
+    }
+    const directory=async()=>{
+      const result=await iam(session,endpoint);
+      if (result?.company?.id!==activeCompany(session.user) || !Array.isArray(result.users) ||
+          !Array.isArray(result.applications)) {
+        throw new HttpError(502,'IAM belum mengonfirmasi daftar pengguna kantor.');
+      }
+      return result.staffCreation===undefined ? result : {...result,staffCreation:validatedStaffCreation(result.staffCreation)};
+    };
+    if (request.method==='GET') return json(res,200,await directory());
+    assertOrigin(request);
+    assertCsrf(request,session);
+    const body=await readJson(request,2048);
+    let payload;
+    if (request.method==='POST') {
+      const hasPolicy=Object.hasOwn(body,'packageAccess');
+      const expectedKeys=hasPolicy?'email,fullName,packageAccess,password':'email,fullName,password';
+      if (Object.keys(body).sort().join(',')!==expectedKeys ||
+          !validLookupEmail(normalizeEmail(body.email)) ||
+          typeof body.fullName!=='string' || typeof body.password!=='string') {
+        throw new HttpError(400,'Periksa nama, email, dan password staf.');
+      }
+      let packageAccess;
+      if (hasPolicy) {
+        if (!body.packageAccess || Object.keys(body.packageAccess).sort().join(',')!=='applications,mode') {
+          throw new HttpError(400,'Aturan akses aplikasi akun tidak valid.');
+        }
+        packageAccess=readPackageAccess(body.packageAccess);
+        const current=await directory();
+        if (current.supportsPackageAccessOnCreate!==true) {
+          throw new HttpError(503,'Pengaturan akses saat membuat akun belum tersedia.');
+        }
+        if (packageAccess.applications.some(app=>!current.applications.includes(app))) {
+          throw new HttpError(400,'Pilih aplikasi dari paket aktif kantor ini.');
+        }
+      }
+      const email=normalizeEmail(body.email);
+      payload={email,fullName:body.fullName.trim(),password:body.password,...(hasPolicy?{packageAccess}:{})};
+    } else if (action==='status') {
+      if (Object.keys(body).join(',')!=='status' || !['ACTIVE','INACTIVE'].includes(body.status)) {
+        throw new HttpError(400,'Status akun tidak valid.');
+      }
+      payload={status:body.status};
+    } else {
+      if (Object.keys(body).sort().join(',')!=='applications,mode') {
+        throw new HttpError(400,'Aturan akses aplikasi akun tidak valid.');
+      }
+      payload=readPackageAccess(body);
+    }
+    const result=await iam(session,endpoint,{method:request.method,body:payload});
+    if (request.method==='POST') {
+      if (!Number.isSafeInteger(result?.id) || result.id<1 || result.email!==payload.email) {
+        throw new HttpError(502,'IAM belum mengonfirmasi akun yang dibuat.');
+      }
+      if (payload.packageAccess && (result.status!=='ACTIVE' || result.officeAdmin!==false ||
+          result.packageAccess?.mode!==payload.packageAccess.mode || !Array.isArray(result.packageAccess.applications) ||
+          JSON.stringify([...result.packageAccess.applications].sort())!==JSON.stringify(payload.packageAccess.applications))) {
+        throw new HttpError(502,'IAM belum mengonfirmasi akses staf. Periksa daftar akun sebelum mencoba lagi.');
+      }
+      const configuredApps=config.applicationCatalog.some(app=>app.companyId===activeCompany(session.user));
+      return json(res,201,configuredApps ? {...result,staffSetup:{pending:true,profiles:[]}} : result);
+    }
+    const targetId=Number(rawId);
+    if (result?.id!==targetId || (action==='status'&&result.status!==payload.status)) {
+      throw new HttpError(502,'IAM belum mengonfirmasi akun yang diperbarui.');
+    }
+    if (action==='status' && payload.status==='INACTIVE') {
+      for (const [id,current] of sessions) if (current.user?.id===targetId) sessions.delete(id);
+    }
+    return json(res,200,result);
+  }
   async function sessionView(session) {
     const [systems,permissions,available]=await Promise.all([iam(session,'/api/me/systems'),iam(session,'/api/me/permissions'),allowedApplications(session)]);
     const apps=available.map(app=>({id:app.id,companyId:app.companyId,launchUrl:config.portalOrigin+'/launch/'+app.id}));
     const enabled=dataSync.available(activeCompany(session.user));
-    return {user:session.user,isAdmin:isAdmin(session.user),csrfToken:session.csrfToken,apps,systems:systems||[],permissions:permissions||[],dataSync:{enabled,available:enabled&&['pms','crm','ems'].every(id=>apps.some(app=>app.id===id))}};
+    return {user:session.user,isAdmin:isAdmin(session.user),officeOwnerOnCreate:officeTools&&isAdmin(session.user),officeStaffCreationSettings:officeTools&&isAdmin(session.user),officeAdmin:officeTools&&isOfficeAdmin(session.user),csrfToken:session.csrfToken,apps,systems:systems||[],permissions:permissions||[],dataSync:{enabled,available:enabled&&['pms','crm','ems'].every(id=>apps.some(app=>app.id===id))}};
   }
   async function assertDataSyncAccess(session){
     if(serviceAuth.isServiceSession(session))return serviceAuth.assertAccess(session);
@@ -182,7 +321,7 @@ function createPortalServer(options={}) {
     if(typeof config.ensureInstance!=='function')return;
     try{await config.ensureInstance(companyId,app,backendOnly);}catch{throw new HttpError(503,'Workspace kantor sedang tidak tersedia. Coba lagi sebentar.');}
   }
-  const publicFiles=new Set(['login.js','logout.js','auth.css','styles.css','app.js','config.js','admin.js','admin.css','integration.js','integration.css','classification-ui.js','sync-alerts-ui.js','ai-quota.js','ai-quota.css','theme.css','portal-shell.js','assets/inter-variable.woff2','assets/dm-sans-latin-600.woff2','assets/dm-sans-latin-700.woff2','assets/Inter-LICENSE.txt','assets/DM-Sans-LICENSE.txt']);
+  const publicFiles=new Set(['login.js','logout.js','auth.css','styles.css','app.js','config.js','admin.js','admin.css','integration.js','integration.css','classification-ui.js','sync-alerts-ui.js','ai-quota.js','ai-quota.css','theme.css','portal-shell.js','office.css','office.js','assets/inter-variable.woff2','assets/dm-sans-latin-600.woff2','assets/dm-sans-latin-700.woff2','assets/Inter-LICENSE.txt','assets/DM-Sans-LICENSE.txt']);
   const contentTypes={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.ico':'image/x-icon','.woff2':'font/woff2','.txt':'text/plain; charset=utf-8'};
   async function serve(res,relative) {
     const absolute=path.resolve(config.root,relative);
@@ -271,11 +410,68 @@ function createPortalServer(options={}) {
         if(typeof authorization?.code!=='string')throw new HttpError(502,'Unable to open the application. Please try again.');
         const target=new URL(sso.redirectUri);target.searchParams.set('code',authorization.code);target.searchParams.set('state',sso.state);return redirect(res,target.href);
       }
+      if(pathname.startsWith('/api/office/')) {
+        if(!officeTools)throw new HttpError(404,'Not found.');
+        return await manageOfficeStaff(request,res,url,pathname.match(officeStaffRoute));
+      }
       if(pathname.startsWith('/api/admin/')) {
         const session=await authenticate(request,res,{admin:true});
         if(!['GET','POST','PUT','PATCH','DELETE'].includes(request.method))throw new HttpError(405,'Method not allowed.');
         if(request.method!=='GET'){assertOrigin(request);assertCsrf(request,session);}
         const route=pathname.slice('/api/admin'.length);
+        if (route==='/companies/with-owner') {
+          if (!officeTools) throw new HttpError(404,'Pembuatan kantor dengan owner belum tersedia.');
+          if (request.method!=='POST') throw new HttpError(405,'Method not allowed.');
+          if (url.search) throw new HttpError(400,'Isi data kantor dan akun owner pertama.');
+          const body=readCompanyWithOwner(await readJson(request,4096));
+          const {email}=body.owner;
+          const result=await iam(session,'/api'+route,{method:request.method,body});
+          const {company,owner}=result||{};
+          if (!Number.isSafeInteger(company?.id)||company.id<1||company.code!==body.company.code||
+              company.name!==body.company.name||company.status!=='ACTIVE'||
+              !Number.isSafeInteger(owner?.id)||owner.id<1||owner.company?.id!==company.id||
+              owner.email!==email||owner.fullName!==body.owner.fullName||owner.status!=='ACTIVE'||
+              owner.officeAdmin!==true||owner.portalLoginRegistered!==true) {
+            throw new HttpError(502,'IAM belum mengonfirmasi kantor dan akses owner. Periksa daftarnya sebelum mencoba lagi.');
+          }
+          return json(res,201,{
+            company:{...body.company,id:company.id},
+            owner:{id:owner.id,email,fullName:owner.fullName,status:owner.status,officeAdmin:true,
+              company:{id:company.id},portalLoginRegistered:true},
+          });
+        }
+        const creationRoute=route.match(/^\/companies\/([1-9]\d*)\/staff-creation$/);
+        if (creationRoute) {
+          if (!officeTools) throw new HttpError(404,'Pengaturan batas akun belum tersedia.');
+          if (url.search || !Number.isSafeInteger(Number(creationRoute[1]))) throw new HttpError(400,'Pilih satu kantor.');
+          if (!['GET','PUT'].includes(request.method)) throw new HttpError(405,'Method not allowed.');
+          const body=request.method==='PUT'?await readJson(request,256):undefined;
+          if (body && (Object.keys(body).join()!=='limit' || (body.limit!==null &&
+              (!Number.isSafeInteger(body.limit)||body.limit<0||body.limit>100000)))) {
+            throw new HttpError(400,'Pilih batas akun dari 0 sampai 100.000.');
+          }
+          const result=validatedStaffCreation(await iam(session,'/api'+route,{method:request.method,body}));
+          if (body && result.limit!==body.limit) throw new HttpError(502,'IAM belum mengonfirmasi batas akun kantor.');
+          return json(res,200,result);
+        }
+        const officeGrant=route.match(/^\/office-admins\/([1-9]\d*)$/);
+        if (officeGrant) {
+          if (!officeTools) throw new HttpError(404,'Pengaturan admin kantor belum tersedia.');
+          if (!['GET','PUT'].includes(request.method)) throw new HttpError(405,'Method not allowed.');
+          if (url.search || !Number.isSafeInteger(Number(officeGrant[1]))) {
+            throw new HttpError(400,'Pilih satu akun pengguna yang valid.');
+          }
+          const body=request.method==='PUT'?await readJson(request,256):undefined;
+          if (body && (Object.keys(body).sort().join(',')!=='enabled,expectedCompanyId' ||
+              typeof body.enabled!=='boolean' || !Number.isSafeInteger(body.expectedCompanyId) || body.expectedCompanyId<1)) {
+            throw new HttpError(400,'Status admin kantor tidak valid.');
+          }
+          const result=await iam(session,'/api/office/admins/'+officeGrant[1],{method:request.method,body});
+          if (typeof result?.enabled!=='boolean' || (body && result.enabled!==body.enabled)) {
+            throw new HttpError(502,'IAM belum mengonfirmasi akses admin kantor.');
+          }
+          return json(res,200,{enabled:result.enabled});
+        }
         if(route.startsWith('/ai/'))return json(res,200,await aiHttp.admin(route,request.method,request.method==='GET'?undefined:await readJson(request),session,iam));
         const packageRoute=route.match(/^\/companies\/([1-9]\d*)\/package$/);
         if(packageRoute){
@@ -317,6 +513,12 @@ function createPortalServer(options={}) {
         if(session)return redirect(res,safeReturnTo(url.searchParams.get('returnTo')));
         return await serve(res,'login.html');
       }
+      if(pathname==='/office' && officeTools) {
+        const session=await authenticate(request,res,{optional:true});
+        if(!session)return redirect(res,'/login?returnTo=%2Foffice');
+        if(!isOfficeAdmin(session.user))return redirect(res,'/');
+        return await serve(res,'office.html');
+      }
       if(pathname==='/'||pathname==='/index.html'||pathname==='/admin'||pathname==='/admin/ai-quota'||pathname==='/logout'||pathname==='/integrations'){
         const entry=pathname==='/integrations'?crmHandoff(url):null;
         const session=await authenticate(request,res,{optional:true,admin:pathname==='/admin'||pathname==='/admin/ai-quota'});
@@ -330,7 +532,7 @@ function createPortalServer(options={}) {
       const known=error instanceof HttpError||error instanceof SyncError||error instanceof BackgroundError||error instanceof AiHttpError||error instanceof AiQuotaError;
       const status=known?error.status:500;
       const message=known?error.message:'The portal could not complete this request.';
-      if(request.url.startsWith('/api/'))return json(res,status,{error:{message,...(error instanceof AiHttpError||error instanceof AiQuotaError?{code:error.code}:{}),...(error instanceof SyncError&&error.details?{details:error.details}:{})}});
+      if(request.url.startsWith('/api/'))return json(res,status,{error:{message,...((error instanceof HttpError||error instanceof AiHttpError||error instanceof AiQuotaError)&&error.code?{code:error.code}:{}),...(error instanceof SyncError&&error.details?{details:error.details}:{})}});
       res.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});res.end(message);
     }
   });
@@ -378,6 +580,7 @@ async function loadConfig(environment = process.env) {
   }
   if (environment.TAGTOG_CRM_ENABLED) portal.crmEnabled = environment.TAGTOG_CRM_ENABLED === 'true';
   if (environment.TAGTOG_EMS_ENABLED) portal.emsEnabled = environment.TAGTOG_EMS_ENABLED === 'true';
+  if (environment.TAGTOG_OFFICE_OWNER_ON_CREATE) portal.officeOwnerOnCreate = environment.TAGTOG_OFFICE_OWNER_ON_CREATE === 'true';
   return portal;
 }
 

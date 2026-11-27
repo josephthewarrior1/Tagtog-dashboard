@@ -1,0 +1,60 @@
+.office-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+.office-heading .page-intro { margin: 0; }
+.office-account-actions { display: grid; justify-items: end; gap: 7px; text-align: right; }
+.office-account-actions p { margin: 0; max-width: 32ch; color: var(--muted); font-size: 13px; line-height: 1.4; }
+.office-ems-role-link { margin-bottom: 15px; text-decoration: none; }
+.office-context {
+  display: flex; justify-content: space-between; align-items: center; gap: 14px;
+  padding: 15px 19px; margin-bottom: 18px; border: 1px solid var(--line);
+  border-left: 3px solid var(--brand); border-radius: 10px; background: #fff;
+}
+.office-context h2 { margin: 0; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
+.office-context .badges { justify-content: flex-end; }
+.office-roster { background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.office-tools, .office-pagination { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 15px 17px; }
+.office-tools {
+  display: grid;
+  grid-template-columns: minmax(150px, 360px) auto 1fr;
+  align-items: end;
+}
+.office-tools .search-field { width: 100%; }
+.office-tools .user-app-filters { margin: 0; }
+.office-tools .office-count { grid-column: -2 / -1; justify-self: end; min-height: 44px; display: grid; align-items: center; }
+.office-count, .office-pagination span { font-size: 12px; color: var(--muted); margin: 0; }
+.office-pagination { justify-content: flex-end; border-top: 1px solid var(--line); }
+.office-roster table { table-layout: fixed; }
+.office-roster th:first-child { width: 36%; }
+.office-roster th:last-child { width: 18%; }
+.office-roster td { overflow-wrap: anywhere; }
+.office-roster td:last-child button { width: 100%; }
+.office-roster td:last-child .badge + button { margin-top: 7px; }
+.office-roster .empty { margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
+html:has(#office-dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
+.office-dialog-copy { margin: 0 0 18px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.office-access-hint { margin-top: -8px; font-size: 13px; }
+.office-checks { display: flex; flex-wrap: wrap; gap: 14px; margin: 0 0 15px; padding: 10px 13px; border: 1px solid var(--line); border-radius: 8px; }
+.office-checks legend { color: var(--muted); font-size: 12px; }
+.office-checks label { display: inline-flex; gap: 6px; align-items: center; min-height: 36px; }
+.office-checks input { accent-color: var(--brand); width: 16px; height: 16px; }
+.office-page :is(button, a, input, select, summary):focus-visible { outline-offset: 2px; }
+@media (max-width: 920px) {
+  .office-tools { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+  .office-tools .search-field { grid-column: 1 / -1; }
+}
+@media (max-width: 620px) {
+  .office-heading { align-items: flex-start; flex-wrap: wrap; }
+  .office-heading .primary-button { min-width: max-content; }
+  .office-account-actions { justify-items: start; text-align: left; }
+  .office-context { padding: 12px; }
+  .office-tools { padding: 12px; }
+  .office-tools .user-app-options label { padding-inline: 8px; }
+  .office-count { white-space: nowrap; }
+  .office-roster table, .office-roster tbody, .office-roster tr { display: block; }
+  .office-roster thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .office-roster tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 10px; padding: 12px; border-top: 1px solid var(--line); }
+  .office-roster tbody td { border: 0; padding: 0; }
+  .office-roster tbody td:nth-child(3) { grid-column: 1; align-self: center; }
+  .office-roster tbody td:last-child { grid-column: 2; }
+  .office-pagination { justify-content: center; padding: 12px; }
+  .office-pagination button { padding-inline: 9px; }
+}

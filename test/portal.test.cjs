@@ -20,7 +20,48 @@ async function fixture(t, options={}){
     if(registration.nativeProject&&route==='/api/integrations/tagtog/projects/101')return data(registration.nativeProject);
     if(route==='/api/auth/login')return data({accessToken:'private-access-token',refreshToken:'private-refresh-token',expiresIn:3600});
     if(route==='/api/auth/refresh'){state.refreshes++;return data({accessToken:'rotated-access-token',refreshToken:'rotated-refresh-token',expiresIn:3600});}
-    if(route==='/api/me'){if(state.me401){state.me401=false;return Response.json({}, {status:401});}return data({id:1,email:'test@example.invalid',fullName:'Test Member',status:state.active?'ACTIVE':'INACTIVE',platformAdmin:state.platformAdmin??(state.admin&&state.companyId===null),company:state.companyId===null?null:{id:state.companyId,name:'Office '+state.companyId,status:state.companyStatus},roles:state.admin?[{code:'SUPER_ADMIN',name:'Administrator'}]:[{code:'VIEWER',name:'Viewer'}]});}
+    if(route==='/api/me'){if(state.me401){state.me401=false;return Response.json({}, {status:401});}return data({id:1,email:'test@example.invalid',fullName:'Test Member',status:state.active?'ACTIVE':'INACTIVE',platformAdmin:state.platformAdmin??(state.admin&&state.companyId===null),company:state.companyId===null?null:{id:state.companyId,name:'Office '+state.companyId,status:state.companyStatus},officeAdmin:state.officeAdmin===true,roles:state.admin?[{code:'SUPER_ADMIN',name:'Administrator'}]:[{code:'VIEWER',name:'Viewer'}]});}
+    if (registration.officeOwnerOnCreate && route.startsWith('/api/office/')) {
+      const respondedStaff={id:3,fullName:'New Staff',email:'new.staff@example.invalid',status:'ACTIVE',
+        packageAccess:{mode:'FOLLOW_PACKAGE',applications:[]},officeAdmin:false};
+      if (route==='/api/office/staff'&&options.method==='GET') return data({
+        company:{id:state.officeResponseCompanyId??state.companyId,name:'Office '+state.companyId},
+        applications:state.officeApplications??['EMS'],users:state.officeUsers??[respondedStaff],
+        supportsPackageAccessOnCreate:state.supportsPackageAccessOnCreate===true,
+        ...(state.staffCreation?{staffCreation:state.staffCreation}:{}),
+      });
+      if (route==='/api/office/staff'&&options.method==='POST') {
+        if (state.staffCreation?.remaining===0) {
+          return Response.json({error:{code:'OFFICE_STAFF_LIMIT_REACHED'}},{status:409});
+        }
+        const input=JSON.parse(options.body);
+        return data(state.supportsPackageAccessOnCreate===true && input.packageAccess
+          ? {...respondedStaff,packageAccess:input.packageAccess}
+          : respondedStaff);
+      }
+      if (route==='/api/office/staff/3/status') return data({...respondedStaff,status:JSON.parse(options.body).status});
+      if (route==='/api/office/staff/3/package-access') return data({...respondedStaff,packageAccess:JSON.parse(options.body)});
+      if (route==='/api/office/admins/3') return data({enabled:options.method==='PUT'?JSON.parse(options.body).enabled:false});
+      return Response.json({},{status:404});
+    }
+    if (route==='/api/companies/1/staff-creation' && registration.officeOwnerOnCreate) {
+      if (options.method==='PUT') {
+        const {limit}=JSON.parse(options.body);
+        const used=state.staffCreation?.used ?? 0;
+        state.staffCreation={limit,used,remaining:limit===null?null:Math.max(0,limit-used)};
+      }
+      return data(state.staffCreation??{limit:null,used:0,remaining:null});
+    }
+    if (route==='/api/companies/with-owner' && registration.officeOwnerOnCreate) {
+      assert.equal(options.method,'POST');
+      assert.equal(options.headers.Authorization,'Bearer private-access-token');
+      const {company,owner}=JSON.parse(options.body);
+      return Response.json({data:{company:{...company,id:8},owner:{
+        id:4,email:owner.email,fullName:owner.fullName,status:'ACTIVE',
+        officeAdmin:true,company:{id:state.wrongOwnerCompany?9:8},portalLoginRegistered:true,
+        passwordHash:'unexpected-upstream-field',
+      }}},{status:201});
+    }
     if(route==='/api/me/applications'){
       if(state.availableApps)return data(state.availableApps);
       if(state.companyId===null||state.companyStatus!=='ACTIVE')return data([]);
@@ -86,6 +127,167 @@ test('company directory and membership changes keep administrator, origin and CS
   assert.equal((await f.request('/api/admin/companies',{headers})).status,403);
   assert.equal((await f.request('/api/admin/users/2/company',{method:'PUT',headers,body:'{"companyId":3}'})).status,403);
 });
+test('office staff routes accept a live office admin and enforce exact request bodies',async t=>{
+  const f=await fixture(t,{companyUser:true,officeOwnerOnCreate:true});
+  const {cookie,session}=await f.login();
+  const directory='/api/office/staff';
+  const read=route=>f.request(route,{headers:{Cookie:cookie}});
+  const edit=(route,method,body,csrf=session.csrfToken)=>f.request(route,{method,
+    headers:{Cookie:cookie,Origin:origin,'X-CSRF-Token':csrf,'Content-Type':'application/json'},
+    body:JSON.stringify(body)});
+  assert.equal(session.officeAdmin,false);
+  assert.equal((await f.request(directory)).status,401);
+  assert.equal((await read(directory)).status,403);
+  assert.equal((await read('/office')).headers.get('location'),'/');
+  f.state.officeAdmin=true;
+  assert.equal((await (await read('/api/session')).json()).officeAdmin,true);
+  const page=await read('/office');
+  assert.equal(page.status,200);
+  assert.match(await page.text(),/Pengguna Kantor/);
+  assert.equal((await read('/api/admin/users')).status,403);
+  assert.equal((await read('/api/admin/office-admins/3')).status,403);
+  assert.equal((await read(directory+'?companyId=99')).status,400);
+  assert.equal((await read(directory+'/3/status')).status,405);
+  assert.equal((await read(directory+'/3/roles')).status,404);
+  const staff={fullName:' New Staff ',email:'New.Staff@example.invalid',password:'new-fixture-password'};
+  assert.equal((await edit(directory,'POST',staff,'')).status,403);
+  assert.equal((await edit(directory,'POST',{...staff,companyId:99})).status,400);
+  assert.equal((await edit(directory,'POST',{...staff,roleIds:[1]})).status,400);
+  assert.equal(f.state.calls.filter(call=>call.route===directory).length,0);
+  assert.deepEqual((await (await read(directory)).json()).company,{id:1,name:'Office 1'});
+  const created=await edit(directory,'POST',staff);
+  assert.equal(created.status,201);
+  assert.equal((await created.json()).staffSetup.pending,true);
+  const createCall=f.state.calls.find(call=>call.route===directory&&call.method==='POST');
+  assert.deepEqual(JSON.parse(createCall.body),{...staff,fullName:'New Staff',email:'new.staff@example.invalid'});
+  assert.equal((await edit(directory+'/3/status','PUT',{status:'INACTIVE'})).status,200);
+  assert.equal((await edit(directory+'/99/status','PUT',{status:'INACTIVE'})).status,404);
+  assert.equal((await edit(directory+'/3/package-access','PUT',{mode:'RESTRICTED',applications:['EMS']})).status,200);
+  f.state.officeResponseCompanyId=99;
+  assert.equal((await read(directory)).status,502);
+  f.state.officeAdmin=false;
+  assert.equal((await read(directory)).status,403);
+});
+
+test('office staff creation sends exactly the chosen office package access in the create request',async t=>{
+  const f=await fixture(t,{companyUser:true,officeOwnerOnCreate:true});
+  f.state.officeAdmin=true;
+  const {cookie,session}=await f.login();
+  const path='/api/office/staff';
+  const body={fullName:'New Staff',email:'new.staff@example.invalid',password:'local-test-staff-password'};
+  const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'};
+  const create=payload=>f.request(path,{method:'POST',headers,body:JSON.stringify(payload)});
+  const restrict=(...applications)=>({mode:'RESTRICTED',applications});
+  assert.equal((await create({...body,packageAccess:restrict('EMS')})).status,503,'Reject older IAM without initial-selection support');
+  f.state.supportsPackageAccessOnCreate=true;
+  assert.equal((await create({...body,packageAccess:restrict('CRM')})).status,400,'Reject app outside the live office package');
+  assert.equal((await create({...body,packageAccess:restrict('EMS'),roleIds:[1]})).status,400,'Reject application role injection');
+  assert.equal(f.state.calls.filter(call=>call.route===path&&call.method==='POST').length,0);
+  const expected=restrict('EMS');
+  const saved=await create({...body,packageAccess:expected});
+  assert.equal(saved.status,201);
+  const member=await saved.json();
+  assert.equal(member.officeAdmin,false);
+  assert.equal(member.status,'ACTIVE');
+  assert.deepEqual(member.packageAccess,expected);
+  const write=f.state.calls.filter(call=>call.route===path&&call.method==='POST');
+  assert.equal(write.length,1);
+  assert.deepEqual(JSON.parse(write[0].body),{...body,packageAccess:expected});
+  assert.equal(f.state.calls.some(call=>call.route.endsWith('/package-access')),false);
+});
+
+test('staff cap is set through the IAM by a platform administrator and errors remain actionable',async t=>{
+  const route='/api/admin/companies/1/staff-creation';
+  const admin=await fixture(t,{officeOwnerOnCreate:true});
+  const platform=await admin.login();
+  const headers={Cookie:platform.cookie,Origin:origin,'X-CSRF-Token':platform.session.csrfToken,'Content-Type':'application/json'};
+  assert.equal(platform.session.officeStaffCreationSettings,true);
+  const update=body=>admin.request(route,{method:'PUT',headers,body:JSON.stringify(body)});
+  assert.equal((await update({limit:-1})).status,400);
+  assert.equal((await update({limit:3,companyId:2})).status,400);
+  assert.deepEqual(await (await update({limit:0})).json(),{limit:0,used:0,remaining:0});
+  assert.deepEqual(await (await update({limit:100000})).json(),{limit:100000,used:0,remaining:100000});
+  assert.deepEqual(await (await update({limit:null})).json(),{limit:null,used:0,remaining:null});
+  assert.equal(admin.state.calls.filter(call=>call.route==='/api/companies/1/staff-creation').length,3);
+
+  const office=await fixture(t,{companyUser:true,officeOwnerOnCreate:true});
+  office.state.officeAdmin=true;
+  office.state.supportsPackageAccessOnCreate=true;
+  office.state.staffCreation={limit:1,used:1,remaining:0};
+  const delegated=await office.login();
+  const delegatedHeaders={...headers,Cookie:delegated.cookie,'X-CSRF-Token':delegated.session.csrfToken};
+  assert.equal(delegated.session.officeStaffCreationSettings,false);
+  assert.equal((await office.request(route,{headers:delegatedHeaders})).status,403);
+  const create=await office.request('/api/office/staff',{method:'POST',headers:delegatedHeaders,
+    body:JSON.stringify({fullName:'Test Staff',email:'new.staff@example.invalid',password:'staff-local-password',
+      packageAccess:{mode:'RESTRICTED',applications:['EMS']}})});
+  assert.equal(create.status,409);
+  assert.equal((await create.json()).error.code,'OFFICE_STAFF_LIMIT_REACHED');
+});
+
+test('office admin appointment is kept behind platform authorization and binds the selected office',async t=>{
+  const path='/api/admin/office-admins/3';
+  const f=await fixture(t,{officeOwnerOnCreate:true});
+  const {cookie,session}=await f.login();
+  const grant=body=>f.request(path,{method:'PUT',headers:{Cookie:cookie,Origin:origin,
+    'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  assert.equal((await f.request('/api/office/staff',{headers:{Cookie:cookie}})).status,403);
+  assert.deepEqual(await (await f.request(path,{headers:{Cookie:cookie}})).json(),{enabled:false});
+  assert.equal((await grant({enabled:true})).status,400);
+  assert.equal((await grant({enabled:true,expectedCompanyId:0})).status,400);
+  assert.deepEqual(await (await grant({enabled:true,expectedCompanyId:1})).json(),{enabled:true});
+  const putCalls=f.state.calls.filter(call=>call.route==='/api/office/admins/3'&&call.method==='PUT');
+  assert.deepEqual(putCalls.map(call=>JSON.parse(call.body)),[{enabled:true,expectedCompanyId:1}]);
+});
+
+test('creates a company with its owner in one IAM request, without leaking credential fields',async t=>{
+  const route='/api/admin/companies/with-owner';
+  const endpoint='/api/companies/with-owner';
+  const f=await fixture(t,{officeOwnerOnCreate:true});
+  const {cookie,session}=await f.login();
+  const headers={Cookie:cookie,Origin:origin,'Content-Type':'application/json','X-CSRF-Token':session.csrfToken};
+  const input={company:{code:' demo-office ',name:' Demo Company ',status:'ACTIVE'},
+    owner:{email:'Owner@example.invalid',fullName:' Demo Owner ',password:'test-owner-password'}};
+  const create=(payload=input,changes={})=>f.request(route,{method:'POST',
+    headers:{...headers,...changes},body:JSON.stringify(payload)});
+  assert.equal(session.officeOwnerOnCreate,true);
+  assert.equal((await create(input,{'X-CSRF-Token':''})).status,403);
+  assert.equal((await create({...input,owner:{...input.owner,roleIds:[1]}})).status,400);
+  assert.equal((await create({...input,company:{...input.company,status:'SUSPENDED'}})).status,400);
+  assert.equal((await create({...input,owner:{...input.owner,password:'😊'.repeat(19)}})).status,400);
+  assert.equal(f.state.calls.filter(call=>call.route===endpoint).length,0);
+
+  const response=await create();
+  assert.equal(response.status,201);
+  const company={id:8,code:'DEMO-OFFICE',name:'Demo Company',status:'ACTIVE'};
+  const owner={id:4,email:'owner@example.invalid',fullName:'Demo Owner',status:'ACTIVE',
+    officeAdmin:true,company:{id:8},portalLoginRegistered:true};
+  assert.deepEqual(await response.json(),{company,owner});
+  const writes=f.state.calls.filter(call=>call.method==='POST' && (call.route===endpoint || call.route.startsWith('/api/companies') || call.route==='/api/users'));
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].route,endpoint);
+  assert.deepEqual(JSON.parse(writes[0].body),{
+    company:{code:company.code,name:company.name,status:company.status},
+    owner:{email:owner.email,fullName:owner.fullName,password:input.owner.password},
+  });
+  f.state.wrongOwnerCompany=true;
+  assert.equal((await create()).status,502);
+  f.state.admin=false;
+  assert.equal((await create()).status,403);
+});
+test('office tools stay disabled for an IAM without office management support',async t=>{
+  const f=await fixture(t);
+  const {cookie,session}=await f.login();
+  const headers={Cookie:cookie,Origin:origin,'Content-Type':'application/json','X-CSRF-Token':session.csrfToken};
+  assert.equal(session.officeOwnerOnCreate,false);
+  assert.equal((await f.request('/office',{headers})).status,404);
+  assert.equal((await f.request('/api/office/staff',{headers})).status,404);
+  assert.equal((await f.request('/api/admin/companies/with-owner',{method:'POST',headers,body:'{}'})).status,404);
+  assert.equal((await f.request('/api/admin/companies/1/staff-creation',{headers})).status,404);
+  assert.equal((await f.request('/api/admin/office-admins/3',{headers})).status,404);
+  assert.equal(f.state.calls.some(call=>call.route.startsWith('/api/office/') || call.route.endsWith('/staff-creation') || call.route.endsWith('/with-owner')),false);
+});
+
 test('admin mutations require origin and CSRF, including malformed unicode tokens',async t=>{const f=await fixture(t);const auth=await f.login();const headers={Cookie:auth.cookie,Origin:origin,'Content-Type':'application/json'};assert.equal((await f.request('/api/admin/roles',{method:'POST',headers,body:'{}'})).status,403);assert.equal((await f.request('/api/admin/roles',{method:'POST',headers:{...headers,'X-CSRF-Token':'é'.repeat(43)},body:'{}'})).status,403);assert.equal((await f.request('/api/admin/roles',{method:'POST',headers:{...headers,'X-CSRF-Token':auth.session.csrfToken},body:'{}'})).status,200);});
 
 test('company package proxy preserves null, optimistic version and administrator boundaries',async t=>{
