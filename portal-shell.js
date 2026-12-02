@@ -4,14 +4,23 @@
     const nav = document.querySelector('.application-settings-nav');
     if (!nav) return;
     const fullMenu = session?.officeEmsRegistryEnabled === true;
-    nav.hidden = !hasEms || !(fullMenu || session?.officeEmsRoleAdminEnabled === true);
+    const roleMenu = session?.officeEmsRoleAdminEnabled === true;
+    const settingsLink = session?.officeEmsSettingsEnabled === true;
+    nav.hidden = !hasEms || !(fullMenu || roleMenu || settingsLink);
     if (nav.hidden) {
       nav.replaceChildren();
       return;
     }
-    if (!nav.firstElementChild) {
+    const settingsIcon = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>';
+    if (!fullMenu && !roleMenu) {
+      if (!nav.querySelector('a[href="/office/ems"]')) {
+        nav.innerHTML = `<a class="nav-item" href="/office/ems">${settingsIcon}<span>Pengaturan EMS</span></a>`;
+      }
+      return;
+    }
+    if (!nav.querySelector('details')) {
       nav.innerHTML = `<details><summary class="nav-item">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+        ${settingsIcon}
         <span>Pengaturan EMS</span><svg class="icon group-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
         </summary><div class="application-settings-links">
         <a class="nav-item" href="/office/ems/" data-full-menu>Portal</a>

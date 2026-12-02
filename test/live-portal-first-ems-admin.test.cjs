@@ -89,6 +89,10 @@ test('platform admin can appoint first scoped EMS admin in the verified clone on
     return {Cookie,'X-CSRF-Token':view.csrfToken};
   }
   const adminHeaders=await login(platform);
+  const adminSession=(await send('/api/session','GET',adminHeaders)).body();
+  assert.equal(adminSession.platformAdminManagement,false);
+  assert.equal((await send('/api/admin/platform-admins','GET',adminHeaders)).status,404);
+  assert.equal((await send('/admin/platform-admins','GET',adminHeaders)).headers.location,'/admin');
   const staffHeaders=await login(staff);
   const scannerHeaders=await login(scanner);
   const route='/api/admin/companies/1/first-super-admin';
@@ -107,7 +111,9 @@ test('platform admin can appoint first scoped EMS admin in the verified clone on
   assert.deepEqual((await send(route,'PUT',adminHeaders,{subject:'11'})).body(),{companyId:1,subject:'11',assigned:true});
   assert.equal((await send(route,'PUT',adminHeaders,{subject:'11'})).status,409);
   assert.deepEqual((await send(route,'GET',adminHeaders)).body().managers.map(user=>user.id),[11]);
-  assert.equal((await send('/api/session','GET',staffHeaders)).body().officeEmsSettingsEnabled,true);
+  const staffSession=(await send('/api/session','GET',staffHeaders)).body();
+  assert.equal(staffSession.officeEmsSettingsEnabled,true);
+  assert.equal(staffSession.officeEmsRoleAdminEnabled,false);
   assert.equal((await send('/api/session','GET',scannerHeaders)).body().officeEmsSettingsEnabled,false);
   assert.equal((await send('/office/ems','GET',staffHeaders)).headers.location,ems+'/api/tagtog/start?returnTo=%2Fadmin%2Froles');
   assert.deepEqual(relay.map(([method])=>method),['GET','PUT','PUT','GET']);
