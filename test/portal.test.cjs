@@ -1059,7 +1059,7 @@ test('logout confirmation and progress describe the configured session scope', a
     const redirects = [];
     const completion = new Promise(resolve => { resolveLogout = resolve; });
     require('node:vm').runInNewContext(source, {
-      AbortSignal, document: { querySelector: selector => nodes.get(selector) },
+      AbortSignal, URLSearchParams, document: { querySelector: selector => nodes.get(selector) },
       location: { replace: url => redirects.push(url) },
       fetch: (route, options) => {
         if (route === '/api/session') {

@@ -4,11 +4,14 @@
   const submit = document.querySelector('#logout-submit');
   const status = document.querySelector('#logout-status');
   const error = document.querySelector('#logout-error');
+  const officeParams = new URLSearchParams(location.search).getAll('office');
+  const officeId = officeParams.length === 1 && /^[1-9]\d{0,15}$/.test(officeParams[0]) ? Number(officeParams[0]) : null;
+  const nextOfficeLogin = Number.isSafeInteger(officeId) ? '/login?office=' + officeId : null;
   let session;
   let portalOnly;
   fetch('/api/session', {credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)})
     .then(async response => {
-      if (response.status === 401) { location.replace('/login'); return; }
+      if (response.status === 401) { location.replace(nextOfficeLogin || '/login'); return; }
       if (!response.ok) throw new Error('Unable to check your session. Reload this page to try again.');
       session = await response.json();
       if (typeof session.csrfToken !== 'string') throw new Error('Reload this page to confirm sign-out.');
@@ -28,8 +31,12 @@
     submit.disabled=true;error.hidden=true;status.textContent=portalOnly?'Signing out of TAGTOG…':'Signing out of all workspaces…';
     try {
       const response=await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrfToken},body:'{}',signal:AbortSignal.timeout(20000)});
-      if (!response.ok) { const body=await response.json();throw new Error(body.error?.message || 'Sign-out could not be confirmed.'); }
-      location.replace('/login');
+      const body=await response.json().catch(()=>null);
+      if (!response.ok) throw new Error(body?.error?.message || 'Sign-out could not be confirmed.');
+      const companyId=session.user?.company?.id;
+      const loginPath=Number.isSafeInteger(companyId) && companyId>0 && session.officeLoginPath==='/login?office='+companyId &&
+        body?.loginPath===session.officeLoginPath ? body.loginPath : '/login';
+      location.replace(nextOfficeLogin || loginPath);
     } catch(problem) { error.textContent=problem.message;error.hidden=false;status.textContent='';submit.disabled=false; }
   });
 })();

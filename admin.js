@@ -1881,13 +1881,25 @@
         if (new TextEncoder().encode(password.input.value).length > 72) {
           throw new Error('Password terlalu panjang. Coba kurangi beberapa karakter, terutama emoji atau simbol khusus.');
         }
-        await api('/api/admin/companies/with-owner', 'POST', {
+        const office = await api('/api/admin/companies/with-owner', 'POST', {
           company:{name:name.input.value.trim(), code:code.input.value.trim(), status:'ACTIVE'},
           owner:{fullName:ownerName.input.value.trim(), email:ownerEmail.input.value.trim(), password:password.input.value},
         });
         password.input.value = '';
         closeDialog();
-        notify('Kantor dan akun owner dibuat. Atur paket kantor untuk membuka akses aplikasi.');
+        const companyId=office?.company?.id;
+        const loginPath=office?.loginPath;
+        if (Number.isSafeInteger(companyId) && companyId>0 && loginPath==='/login?office='+companyId) {
+          const login=field('Tautan login kantor','input',{type:'url',readonly:true,value:new URL(loginPath,location.origin).href});
+          const copy=button('Salin tautan',async()=>{
+            try { await navigator.clipboard.writeText(login.input.value); notify('Tautan disalin.'); }
+            catch { login.input.select(); }
+          });
+          openDialog('Kantor dan akun owner dibuat','Bagikan tautan ini kepada owner. Atur paket kantor untuk membuka akses aplikasi.',
+            element('div',{},login.view,copy,button('Tutup',closeDialog)));
+        } else {
+          notify('Kantor dan akun owner dibuat. Atur paket kantor untuk membuka akses aplikasi.');
+        }
         await reloadBase().catch(failure);
       });
       openDialog('Buat kantor dan owner', 'Owner langsung bisa masuk TAGTOG sebagai Pengelola Akun Kantor.', form);

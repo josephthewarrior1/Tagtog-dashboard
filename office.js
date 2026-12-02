@@ -72,9 +72,14 @@
     const add = $('office-add');
     const message = $('office-account-slots');
     const quota = directory.staffCreation;
-    add.hidden = quota?.limit === 0;
-    add.disabled = quota?.limit != null && quota.used >= quota.limit;
-    message.hidden = !quota;
+    const canCreate = session.officeStaffCreateEnabled !== false;
+    add.hidden = !canCreate || quota?.limit === 0;
+    add.disabled = !canCreate || (quota?.limit != null && quota.used >= quota.limit);
+    message.hidden = canCreate && !quota;
+    if (!canCreate) {
+      message.textContent = 'Hubungi Admin TAGTOG untuk menambah akun staf.';
+      return;
+    }
     if (!quota) return;
 
     if (quota.limit === 0) message.textContent = 'Hubungi Admin TAGTOG untuk menambah akun staf.';
@@ -240,7 +245,8 @@
     help.id = 'office-password-help';
     password.input.setAttribute('aria-describedby', help.id);
     password.wrapper.append(help);
-    const access = directory.supportsPackageAccessOnCreate === true ? applicationAccessFields() : null;
+    const access = directory.supportsPackageAccessOnCreate === true ||
+      (directory.supportsPackageAccessOnCreate===undefined && session.officeLoginPath) ? applicationAccessFields() : null;
     open('Tambah staf', 'Buat akun', [
       element('p', 'Akun TAGTOG untuk ' + directory.company.name + '.', 'office-dialog-copy'),
       name.wrapper, email.wrapper, password.wrapper,
@@ -254,9 +260,12 @@
         fullName: name.input.value.trim(), email: email.input.value.trim(), password: password.input.value,
         ...(packageAccess?.mode === 'RESTRICTED' && {packageAccess}),
       });
-      return created.staffSetup?.pending === true
+      const text = created.staffSetup?.pending === true
         ? 'Akun TAGTOG dibuat. Profil di aplikasi kantor masih perlu disiapkan.'
         : 'Akun staf dibuat.';
+      const companyId=directory.company?.id;
+      return Number.isSafeInteger(companyId) && companyId>0 && created.loginPath==='/login?office='+companyId
+        ? {text,loginPath:created.loginPath} : text;
     });
   }
 
@@ -356,9 +365,16 @@
     submitting = save.disabled = cancel.disabled = true;
     $('office-error').hidden = true;
     try {
-      const text = await submit();
+      const result = await submit();
+      const {text,loginPath}=typeof result==='string'?{text:result}:result;
       dialog.close();
       notify(text, 'success');
+      if (loginPath) {
+        const message=$('office-message');
+        const login=element('a','Tautan login kantor');
+        login.href=loginPath;
+        message.append(' ',login);
+      }
       try { await refresh(); }
       catch { $('office-directory').hidden = true; $('office-add').disabled = true; notify(text + ' Muat ulang halaman untuk melihat daftar terbaru.', 'success'); }
     } catch (error) {

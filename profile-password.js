@@ -184,6 +184,9 @@
         const login = new URL('/login', location.origin);
         login.searchParams.set('returnTo', returnTo);
         if (session.signInWorkspace === 'pms') login.searchParams.set('workspace', 'pms');
+        const companyId = session.user?.company?.id;
+        if (Number.isSafeInteger(companyId) && companyId>0 && session.officeLoginPath==='/login?office='+companyId &&
+            data.loginPath===session.officeLoginPath) login.searchParams.set('office', companyId);
         location.replace(login.pathname + login.search);
       } catch (failure) {
         showError(failure instanceof TypeError || failure?.name === 'TimeoutError'

@@ -10,6 +10,10 @@
   const status=document.querySelector('#login-status');
   const params=new URLSearchParams(location.search);
   const pmsWorkspace=params.getAll('workspace').length===1&&params.get('workspace')==='pms';
+  const officeParams=params.getAll('office');
+  const officeId=officeParams.length===1 && !params.has('workspace') && /^[1-9]\d{0,15}$/.test(officeParams[0])
+    ? Number(officeParams[0]) : null;
+  const office=Number.isSafeInteger(officeId) ? officeId : null;
   const returnTo=localPath(params.get('returnTo')||'/');
   const switchLink=document.querySelector('[data-workspace-switch]');
   try{
@@ -49,8 +53,8 @@
     try{
       const response=await fetch('/api/auth/login',{
         method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({email:email.value.trim(),password:password.value,returnTo,...(pmsWorkspace&&{workspace:'pms'})}),
-        signal:AbortSignal.timeout(pmsWorkspace?65000:15000)
+        body:JSON.stringify({email:email.value.trim(),password:password.value,returnTo,...(pmsWorkspace&&{workspace:'pms'}),...(office&&{office})}),
+        signal:AbortSignal.timeout(pmsWorkspace||office?65000:15000)
       });
       const result=await response.json().catch(()=>null);
       if(!response.ok){
