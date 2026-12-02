@@ -12,7 +12,8 @@
   const dateTime=value=>value&&Number.isFinite(Date.parse(value))?new Intl.DateTimeFormat('id-ID',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Jakarta'}).format(new Date(value))+' WIB':'Belum ditentukan';
   const dateOnly=value=>/^\d{4}-\d{2}-\d{2}$/.test(String(value||''))?new Intl.DateTimeFormat('id-ID',{dateStyle:'medium',timeZone:'UTC'}).format(new Date(value+'T00:00:00Z')):'Belum ditentukan';
   const activeJob=()=>state.job&&!terminal.has(state.job.status)&&['QUEUED','RUNNING'].includes(state.job.status);
-  const emsCanWrite=()=>state.options?.emsAccount?.writable===true&&state.options.emsAccount.memberRole==='CLIENT_ADMIN';
+  const workspaceEms=()=>state.options?.emsScope==='WORKSPACE';
+  const emsCanWrite=()=>workspaceEms()?state.options.emsCanSyncCrm===true:state.options?.emsAccount?.writable===true&&state.options.emsAccount.memberRole==='CLIENT_ADMIN';
   const backgroundOwnsSync=()=>state.background?.enabled===true||state.background?.state==='OFF_PENDING';
   function positive(value){const number=Number(value);if(!Number.isSafeInteger(number)||number<=0)throw new Error('Pilihan data tidak valid. Muat ulang halaman ini.');return number;}
   function text(value,max=1000){return String(value??'').slice(0,max);}
@@ -52,7 +53,7 @@
     $('#crm-destination').disabled=Boolean(state.options?.crmLink)||Boolean($('#crm-target').value);
     $('#customer-search').disabled=Boolean(state.options?.crmLink);$('#crm-customer').disabled=Boolean(state.options?.crmLink);
     const needsClassification=state.options?.crmLink&&state.options.crmLink.destination==null;
-    $('#preview-sync').disabled=locked||!state.options||!emsCanWrite()||Boolean(needsClassification);$('#preview-again').disabled=locked||!state.options||!emsCanWrite()||Boolean(needsClassification);
+    $('#preview-sync').disabled=locked||!state.options||!emsCanWrite()||Boolean(needsClassification)||(workspaceEms()&&!$('#ems-target').value);$('#preview-again').disabled=$('#preview-sync').disabled;
     $('#apply-sync').disabled=locked||!state.preview?.canApply||!Number.isFinite(Date.parse(state.preview.expiresAt))||Date.parse(state.preview.expiresAt)<=Date.now();
     const backgroundPending=autoAllowed()&&(state.background===null||state.background.stale===true);
     $('#auto-sync').disabled=locked||backgroundOn||backgroundPending||$('#auto-sync-panel').hidden||!emsCanWrite();$('#auto-check').disabled=locked||backgroundOn||backgroundPending||!state.auto?.enabled||!emsCanWrite();
@@ -80,7 +81,7 @@
     $('#project-summary').replaceChildren(details,node('span',{class:'source-status'},'Sumber: PMS'));
   }
   function targetEvent(){const id=$('#ems-target').value;if(!id)return null;return(state.options?.emsEvents||[]).find(event=>String(event.id)===id)||null;}
-  function editableSchedule(){return Boolean(state.options)&&(!$('#ems-target').value||state.options.emsLink?.managed===true);}
+  function editableSchedule(){return !workspaceEms()&&Boolean(state.options)&&(!$('#ems-target').value||state.options.emsLink?.managed===true);}
   function setCurrentEventSchedule(event){
     if(!event)return;
     const parts=value=>{const date=Date.parse(value);if(!Number.isFinite(date))return null;const wib=new Date(date+7*3600000).toISOString();return{date:wib.slice(0,10),time:wib.slice(11,23).replace(/\.000$/,'')};};
@@ -94,11 +95,13 @@
     if(editable){
       if(prefill){for(const id of['sync-start-date','sync-start-time','sync-end-date','sync-end-time'])$('#'+id).value='';if(state.options?.emsLink?.managed===true)setCurrentEventSchedule(event);else{$('#sync-start-date').value=state.project?.startDate||'';$('#sync-end-date').value=state.project?.endDate||'';}}
       $('#schedule-help').textContent=state.options?.emsLink?.managed===true?'Jadwal draf ditampilkan dalam WIB. Zona event tetap '+text(event?.timezone||'UTC',80)+'. Perubahan diperiksa terhadap edit manual sebelum diterapkan.':'Tanggal PMS dapat menjadi awal rencana. Tentukan jam pelaksanaan event sebelum memeriksa perubahan.';
+    }else if(workspaceEms()&&!event){
+      $('#schedule-existing').replaceChildren();$('#schedule-help').textContent='Pilih event EMS untuk melihat jadwalnya.';
     }else{
       $('#schedule-help').textContent='Event yang dipilih memakai jadwalnya sendiri. Jadwal event lama dipertahankan.';
       $('#schedule-existing').replaceChildren(node('strong',{},event?.name||'Event EMS #'+$('#ems-target').value),node('div',{},dateTime(event?.startAt)+' → '+dateTime(event?.endAt)),node('small',{},event?.timezone?'Zona event: '+text(event.timezone,100):'Jadwal dibaca ulang saat pemeriksaan rencana.'));
     }
-    $('#rail-ems').textContent=$('#ems-target').value?'Event EMS #'+$('#ems-target').value:'Event draf baru';$('#rail-crm').textContent=$('#crm-target').value?'Event CRM #'+$('#crm-target').value:'Event CRM baru';
+    $('#rail-ems').textContent=$('#ems-target').value?'Event EMS #'+$('#ems-target').value:workspaceEms()?'Pilih event EMS':'Event draf baru';$('#rail-crm').textContent=$('#crm-target').value?'Event CRM #'+$('#crm-target').value:'Event CRM baru';
   }
   function renderCustomers(items){
     const select=$('#crm-customer');select.replaceChildren(option('','Tanpa perusahaan pelanggan'));const seen=new Set();
@@ -118,7 +121,7 @@
   function renderCrmDestination(){const selected=$('#crm-target').value,bound=state.options?.crmLink,event=state.options?.crmEvents?.find(e=>String(e.id)===selected),value=bound?.destination||event?.destination||'';const field=$('#crm-destination');if(selected||bound)field.value=['COMPANY','PARTICIPANT'].includes(value)?value:'';else field.value='';field.disabled=Boolean(selected||bound);field.required=!selected&&!bound;$('#crm-destination-help').textContent=selected||bound?value?'Jenis '+destinationLabel(value)+' mengikuti event CRM yang sudah dipilih.':bound?'Pilih jenis data pada panel event lama di bawah. Administrator harus meninjau dampaknya sebelum sinkron.':'Jenis data event belum tersedia. Tentukan jenisnya melalui Edit Event di CRM sebelum menyinkronkan.':'Pilih jenis data event baru. Pilihan disimpan untuk event ini dan dipakai sync berikutnya.';}
   function renderOptions(){
     const current=state.options;
-    for(const[app,label]of[['ems','Buat event draf baru'],['crm','Buat event CRM baru']]){
+    for(const[app,label]of[['ems',workspaceEms()?'Pilih event EMS':'Buat event draf baru'],['crm','Buat event CRM baru']]){
       const select=$('#'+app+'-target'),link=current[app+'Link'],events=current[app+'Events']||[];
       select.replaceChildren(option('',label),...events.map(event=>option(positive(event.id),(event.name||'Event '+app.toUpperCase())+' · #'+event.id)));
       if(app==='crm'&&state.entry?.eventId&&!link){const fixed=state.entry.eventId;if(!events.some(event=>Number(event.id)===fixed))throw new Error('Event CRM asal tidak tersedia. Buka kembali dari CRM.');select.value=String(fixed);}
@@ -127,7 +130,9 @@
       $('#'+app+'-binding').hidden=!link;
     }
     const account=current.emsAccount;
-    $('#ems-account').textContent=account?'Workspace EMS: '+text(account.name||'Akun '+account.id,200)+(emsCanWrite()?'':' · Penghubung proyek memerlukan admin EMS pada akun pelanggan kantor ini.'):'Akun pelanggan EMS belum tersedia. Minta administrator menyiapkan akses EMS.';
+    $('#ems-target').required=workspaceEms();
+    $('#ems-target-help').textContent=workspaceEms()?'Pilih event yang sudah dibuat di EMS untuk dihubungkan ke proyek ini.':'Event baru disimpan sebagai draf. Memilih event lama menghubungkannya dengan proyek ini.';
+    $('#ems-account').textContent=workspaceEms()?(emsCanWrite()?'Workspace EMS kantor ini':'Akun ini memerlukan izin sinkron CRM pada workspace EMS.'):account?'Workspace EMS: '+text(account.name||'Akun '+account.id,200)+(emsCanWrite()?'':' · Penghubung proyek memerlukan admin EMS pada akun pelanggan kantor ini.'):'Akun pelanggan EMS belum tersedia. Minta administrator menyiapkan akses EMS.';
     $('#ems-binding-note').hidden=!current.emsLink;$('#ems-binding-note').textContent=current.emsLink?.managed===true?'Event draf dari penghubung data ini akan diperiksa kembali setiap sinkronisasi.':'Tautan yang sudah tersimpan dipertahankan untuk proyek ini.';
     const previousCustomer=state.customer;
     state.customer=current.crmLink?.crmClientCompanyId?{id:positive(current.crmLink.crmClientCompanyId),name:Number(previousCustomer?.id)===Number(current.crmLink.crmClientCompanyId)?previousCustomer.name:'Perusahaan CRM #'+current.crmLink.crmClientCompanyId}:null;
@@ -147,7 +152,7 @@
     invalidatePreview('Proyek berubah. Periksa rencana untuk proyek yang dipilih.');const revision=state.revision;
     $('#crm-destination').value='';state.options=null;state.project=null;state.customer=null;state.auto=null;state.needsRefresh=false;state.contactLinks.clear();customerRevision++;autoRevision++;clearTimeout(customerTimer);clearTimeout(autoTimer);resetBackground();
     $('#auto-sync-panel').hidden=true;$('#auto-sync').checked=false;$('#sync-preview').hidden=true;$('#contact-resolutions').replaceChildren();$('#preview-conflicts').replaceChildren();renderSource();controls();
-    $('#ems-target').replaceChildren(option('','Buat event draf baru'));$('#crm-target').replaceChildren(option('','Buat event CRM baru'));renderCustomers([]);$('#customer-search').value='';$('#customer-search-status').textContent='';$('#ems-account').textContent='';$('#ems-binding').hidden=true;$('#crm-binding').hidden=true;$('#ems-binding-note').hidden=true;$('#rail-ems').textContent='Event dan peserta';$('#rail-crm').textContent='Event dan relasi';
+    $('#ems-target').replaceChildren(option('','Pilih event EMS'));$('#ems-target').required=false;$('#ems-target-help').textContent='';$('#crm-target').replaceChildren(option('','Buat event CRM baru'));renderCustomers([]);$('#customer-search').value='';$('#customer-search-status').textContent='';$('#ems-account').textContent='';$('#ems-binding').hidden=true;$('#crm-binding').hidden=true;$('#ems-binding-note').hidden=true;$('#rail-ems').textContent='Event dan peserta';$('#rail-crm').textContent='Event dan relasi';
     if(!value)return;const id=positive(value);$('#project-loading').textContent='Menyiapkan dan memuat aplikasi kantor untuk proyek ini…';$('#project-loading').hidden=false;message('');
     try{const result=await api('/api/data-sync/options?projectId='+id);if(revision!==state.revision||closed)return;
       if(positive(result.companyId)!==positive(state.session.user.company.id)||positive(result.project?.id)!==id)throw new Error('Kantor atau proyek berubah. Muat ulang halaman sebelum melanjutkan.');
@@ -168,7 +173,7 @@
     const instant=new Date(date+'T'+time+'+07:00');if(!Number.isFinite(instant.getTime())||new Date(instant.getTime()+7*3600000).toISOString().slice(0,10)!==date)throw new Error('Tanggal atau jam event tidak valid.');return instant.toISOString();
   }
   function requestBody(){
-    if(!state.options||!state.project)throw new Error('Pilih proyek PMS terlebih dahulu.');const creatingCrm=!$('#crm-target').value&&!state.options.crmLink,destination=$('#crm-destination').value;if(creatingCrm&&!['COMPANY','PARTICIPANT'].includes(destination))throw new Error('Pilih jenis data pada event CRM baru terlebih dahulu.');let schedule=null;
+    if(!state.options||!state.project)throw new Error('Pilih proyek PMS terlebih dahulu.');if(workspaceEms()&&!$('#ems-target').value)throw new Error('Pilih event workspace yang sudah dibuat di EMS.');const creatingCrm=!$('#crm-target').value&&!state.options.crmLink,destination=$('#crm-destination').value;if(creatingCrm&&!['COMPANY','PARTICIPANT'].includes(destination))throw new Error('Pilih jenis data pada event CRM baru terlebih dahulu.');let schedule=null;
     if(editableSchedule()){
       const start=scheduleInstant($('#sync-start-date').value,$('#sync-start-time').value),end=scheduleInstant($('#sync-end-date').value,$('#sync-end-time').value);
       if(Date.parse(end)<=Date.parse(start))throw new Error('Waktu selesai harus setelah waktu mulai event.');
@@ -176,7 +181,7 @@
       if(state.options.emsLink?.managed===true){const event=targetEvent();if(!event)throw new Error('Event terhubung belum dapat dibaca. Muat ulang proyek sebelum memeriksa jadwal.');timezone=event.timezone||'UTC';}
       schedule={startAt:start,endAt:end,timezone};
     }
-    return{...(state.entry?{crmEntry:{clientId:state.entry.clientId,eventId:state.entry.eventId}}:{}),projectId:positive(state.project.id),schedule,ems:{targetEventId:$('#ems-target').value?positive($('#ems-target').value):null,clientAccountId:positive(state.options.emsLink?.clientAccountId||state.options.emsAccount?.id)},crm:{targetEventId:$('#crm-target').value?positive($('#crm-target').value):null,clientCompanyId:state.customer?positive(state.customer.id):null,...(creatingCrm?{destination}:{})},contactLinks:[...state.contactLinks.entries()].map(([sourcePersonKey,contactId])=>({sourcePersonKey,contactId:positive(contactId)}))};
+    return{...(state.entry?{crmEntry:{clientId:state.entry.clientId,eventId:state.entry.eventId}}:{}),projectId:positive(state.project.id),schedule,ems:{targetEventId:$('#ems-target').value?positive($('#ems-target').value):null,clientAccountId:workspaceEms()?null:positive(state.options.emsLink?.clientAccountId||state.options.emsAccount?.id)},crm:{targetEventId:$('#crm-target').value?positive($('#crm-target').value):null,clientCompanyId:state.customer?positive(state.customer.id):null,...(creatingCrm?{destination}:{})},contactLinks:[...state.contactLinks.entries()].map(([sourcePersonKey,contactId])=>({sourcePersonKey,contactId:positive(contactId)}))};
   }
   function counts(value){
     const box=node('div',{class:'preview-counts'}),names={created:'Baru',updated:'Diperbarui',linked:'Ditautkan',sourceRegisteredAtUpdates:'Waktu registrasi diselaraskan',skipped:'Dilewati',noOp:'Sudah sesuai'};
@@ -261,7 +266,7 @@
     const response=await api('/api/data-sync/jobs'),jobs=Array.isArray(response)?response:response?.items;if(!Array.isArray(jobs))throw new Error('Riwayat belum dapat dibaca. Muat ulang riwayat.');
     if(!jobs.length){$('#sync-history').replaceChildren(node('p',{class:'integration-hint'},'Belum ada proses penghubung data untuk akun Anda di kantor ini.'));return;}
     $('#sync-history').replaceChildren(node('div',{class:'history-list'},...jobs.slice(0,30).map(job=>{const button=node('button',{class:'integration-text-button',type:'button'},'Lihat hasil');button.addEventListener('click',()=>watchJob(job.id).catch(error=>message(error.message)));return node('div',{class:'history-row'},node('div',{},node('strong',{},job.projectName||'Proyek PMS #'+job.projectId),node('p',{},job.createdAt?dateTime(job.createdAt):'Proses terakhir pada proyek ini')),node('span',{class:'integration-badge '+(job.status==='SUCCEEDED'?'success':['QUEUED','RUNNING'].includes(job.status)?'working':'danger')},labels[job.status]||'Perlu ditinjau'),button);})));}
-  function autoAllowed(){const destination=state.options?.crmLink?.destination||(state.job?.status==='SUCCEEDED'&&Number(state.job.projectId)===Number(state.project?.id)?state.job.result?.crm?.destination:null);return ['COMPANY','PARTICIPANT'].includes(destination)&&Boolean(state.project&&(state.project.links||(state.job?.status==='SUCCEEDED'&&Number(state.job.projectId)===Number(state.project.id))));}
+  function autoAllowed(){if(workspaceEms())return false;const destination=state.options?.crmLink?.destination||(state.job?.status==='SUCCEEDED'&&Number(state.job.projectId)===Number(state.project?.id)?state.job.result?.crm?.destination:null);return ['COMPANY','PARTICIPANT'].includes(destination)&&Boolean(state.project&&(state.project.links||(state.job?.status==='SUCCEEDED'&&Number(state.job.projectId)===Number(state.project.id))));}
   function resetBackground(){
     backgroundRevision++;backgroundFetch++;clearTimeout(backgroundTimer);backgroundTimer=null;
     for(const request of backgroundRequests)request.abort();backgroundRequests.clear();

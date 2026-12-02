@@ -1,6 +1,29 @@
 (() => {
   'use strict';
-  // Mobile navigation only. Authentication and application state stay with each page.
+  window.renderTagtogSettingsNavigation = (session, hasEms) => {
+    const nav = document.querySelector('.application-settings-nav');
+    if (!nav) return;
+    const fullMenu = session?.officeEmsRegistryEnabled === true;
+    nav.hidden = !hasEms || !(fullMenu || session?.officeEmsRoleAdminEnabled === true);
+    if (nav.hidden) {
+      nav.replaceChildren();
+      return;
+    }
+    if (!nav.firstElementChild) {
+      nav.innerHTML = `<details><summary class="nav-item">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+        <span>Pengaturan EMS</span><svg class="icon group-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+        </summary><div class="application-settings-links">
+        <a class="nav-item" href="/office/ems/" data-full-menu>Portal</a>
+        <a class="nav-item" href="/office/ems/admin/users">Users</a>
+        <a class="nav-item" href="/office/ems/admin/roles">Roles</a>
+        <a class="nav-item" href="/office/ems/admin/registry" data-full-menu>Registry</a>
+        </div></details>`;
+    }
+    for (const link of nav.querySelectorAll('[data-full-menu]')) link.hidden = !fullMenu;
+  };
+
+  // Mobile drawer on pages that use the shared shell.
   const sidebar = document.querySelector('.sidebar#sidebar, .integration-sidebar#sidebar');
   const backdrop = document.getElementById('sidebar-backdrop');
   const buttons = [...document.querySelectorAll('[data-shell-menu]')];
@@ -17,7 +40,7 @@
     return element instanceof HTMLElement && element.isConnected && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden' && !element.closest('[hidden], [inert]');
   }
   function focusables() {
-    return [...sidebar.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter(element => element.tabIndex >= 0 && visible(element));
+    return [...sidebar.querySelectorAll('a[href], button:not([disabled]), summary, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter(element => element.tabIndex >= 0 && visible(element));
   }
   function firstFocus() {
     const closeButton = sidebar.querySelector('[data-shell-close]');

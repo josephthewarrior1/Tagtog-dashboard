@@ -7,6 +7,7 @@
   const save = $('office-save');
   const cancel = $('office-cancel');
   const appFilters = $('office-app-filters');
+  const menu = window.createTagtogAccountMenu(document.querySelector('.account-control'), {returnTo: '/office'});
   const pageSize = 12;
   let directory = null;
   let session = null;
@@ -32,12 +33,13 @@
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
       const code = payload?.error?.code;
-      const quotaMessage = {
+      const knownMessage = {
         OFFICE_STAFF_LIMIT_REACHED: 'Batas akun aktif sudah tercapai. Hubungi Admin TAGTOG untuk menambah slot.',
         PACKAGE_INACTIVE: 'Paket kantor belum aktif. Hubungi Admin TAGTOG untuk menambah akun.',
+        PASSWORD_UNCHANGED: 'Pilih password yang berbeda dari password staf sebelumnya.',
       }[code];
       const message = response.status === 403 ? 'Akun ini tidak punya izin untuk perubahan tersebut.'
-        : quotaMessage || (response.status === 409 && method === 'POST' && !code
+        : knownMessage || (response.status === 409 && method === 'POST' && url === '/api/office/staff' && !code
           ? 'Email ini sudah terdaftar. Minta Admin TAGTOG memeriksa akun yang ada.'
           : typeof payload?.error === 'string' ? payload.error : payload?.error?.message);
       throw Object.assign(new Error(message || 'Permintaan gagal. Coba lagi.'), {status: response.status, code});
@@ -154,6 +156,7 @@
     appFilters.querySelector('.user-app-options').replaceChildren(...filters);
     appFilters.hidden = filters.length === 0;
 
+    window.renderTagtogSettingsNavigation(session, directory.applications.includes('EMS'));
     render();
     $('office-directory').hidden = false;
     renderAccountSlots();
@@ -259,6 +262,20 @@
 
   function manage(user) {
     const identity = element('p', [user.fullName, user.email].filter(Boolean).join(' · '), 'office-dialog-copy');
+    const actions = [];
+    if (session.officeEmsRoleAdminEnabled === true && user.status === 'ACTIVE' && visibleAccess(user).includes('EMS')) {
+      const roles = element('a', 'Assign roles EMS', 'secondary-button office-ems-role-link');
+      roles.href = '/office/ems/admin/users?staff=' + encodeURIComponent(user.id);
+      actions.push(roles);
+    }
+    if (session.officeStaffPasswordEnabled === true && user.id !== session.user?.id && canChangeStaff(user)) {
+      const password = element('button', 'Ubah password', 'secondary-button');
+      password.type = 'button';
+      password.disabled = user.status !== 'ACTIVE';
+      if (password.disabled) password.title = 'Aktifkan akun untuk mengubah password.';
+      password.addEventListener('click', () => changeStaffPassword(user));
+      actions.push(password);
+    }
     const access = applicationAccessFields({
       currentMode: user.packageAccess?.mode === 'RESTRICTED' ? 'RESTRICTED' : 'FOLLOW_PACKAGE',
       selected: visibleAccess(user),
@@ -267,10 +284,43 @@
       user.status === 'ACTIVE' ? 'danger-button' : 'secondary-button');
     status.type = 'button';
     status.addEventListener('click', () => confirmStatus(user));
-    open('Kelola staf', 'Simpan akses', [identity, ...access.fields, status], async () => {
+    open('Kelola staf', 'Simpan akses', [identity, ...access.fields, ...actions, status], async () => {
       await request(`/api/office/staff/${user.id}/package-access`, 'PUT', access.value());
       return 'Akses aplikasi disimpan.';
     });
+  }
+
+  function changeStaffPassword(user) {
+    const password = field('Password baru staf', 'new-password', 'password', 'new-password');
+    const confirmation = field('Konfirmasi password baru', 'confirm-password', 'password', 'new-password');
+    password.input.minLength = confirmation.input.minLength = 12;
+    password.input.maxLength = confirmation.input.maxLength = 72;
+    const help = element('p', 'Gunakan minimal 12 karakter. Staf perlu masuk lagi dengan password baru.', 'form-hint');
+    help.id = 'office-reset-password-help';
+    password.input.setAttribute('aria-describedby', help.id);
+    open('Ubah password staf', 'Simpan password', [
+      element('p', [user.fullName, user.email].filter(Boolean).join(' · '), 'office-dialog-copy'),
+      password.wrapper, confirmation.wrapper, help,
+    ], async () => {
+      const newPassword = password.input.value;
+      if (newPassword.length < 12 || !newPassword.trim()) throw new Error('Gunakan minimal 12 karakter.');
+      if (new TextEncoder().encode(newPassword).length > 72) {
+        throw new Error('Password terlalu panjang. Kurangi beberapa karakter atau emoji.');
+      }
+      if (newPassword !== confirmation.input.value) {
+        confirmation.input.focus();
+        throw new Error('Konfirmasi password baru belum cocok.');
+      }
+      let result;
+      try {
+        result = await request(`/api/office/staff/${user.id}/password`, 'PUT', {newPassword});
+      } finally {
+        password.input.value = confirmation.input.value = '';
+      }
+      if (result?.passwordChanged !== true) throw new Error('Perubahan password belum dapat dikonfirmasi.');
+      return 'Password staf diperbarui.';
+    });
+    password.input.focus();
   }
 
   function confirmStatus(user) {
@@ -325,6 +375,7 @@
   (async () => {
     try {
       session = await request('/api/session');
+      menu.setSession(session);
       await refresh();
     } catch (error) {
       if (error.status === 401) location.replace('/login?returnTo=%2Foffice');

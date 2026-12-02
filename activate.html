@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f8f4ef">
+  <title>Aktivasi akun · TAGTOG</title>
+  <link rel="icon" href="/assets/tagtog-symbol.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/auth.css">
+  <script defer src="/activate.js"></script>
+</head>
+<body class="auth-page auth-activation">
+  <main class="auth-form-panel" aria-labelledby="activation-title">
+    <a class="auth-brand" href="/login" aria-label="Login TAGTOG">
+      <img src="/assets/tagtog-logo.svg" width="220" height="48" alt="TAGTOG">
+    </a>
+    <div class="auth-form-wrap">
+      <h1 id="activation-title" tabindex="-1">Aktifkan akun</h1>
+      <p class="auth-intro" id="activation-intro">Masukkan email kerja dan kode dari admin kantor untuk membuat password TAGTOG.</p>
+      <form id="activation-form" action="/api/activate" method="post" aria-busy="false">
+        <div class="auth-field">
+          <label for="activation-email">Email kerja</label>
+          <input id="activation-email" name="email" type="email" autocomplete="username" inputmode="email"
+            autocapitalize="none" spellcheck="false" required maxlength="320">
+        </div>
+        <div class="auth-field">
+          <label for="activation-code">Kode aktivasi</label>
+          <input id="activation-code" name="code" type="text" autocomplete="one-time-code"
+            autocapitalize="none" spellcheck="false" required maxlength="64">
+        </div>
+        <div class="auth-field">
+          <label for="activation-password">Password baru</label>
+          <div class="password-field">
+            <input id="activation-password" name="password" type="password" autocomplete="new-password"
+              required minlength="12" maxlength="72" aria-describedby="activation-password-note">
+            <button class="password-toggle" id="activation-password-toggle" type="button" aria-label="Tampilkan password"
+              aria-pressed="false" aria-controls="activation-password">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>
+                <circle cx="12" cy="12" r="3"/>
+                <path class="eye-slash" d="m3 3 18 18"/>
+              </svg>
+            </button>
+          </div>
+          <p id="activation-password-note">Minimal 12 karakter.</p>
+        </div>
+        <p class="auth-error" id="activation-error" role="alert" hidden></p>
+        <button id="activation-submit" type="submit">Aktifkan akun</button>
+      </form>
+      <p class="auth-help"><a href="/login" id="activation-login">Kembali ke login</a></p>
+    </div>
+  </main>
+</body>
+</html>

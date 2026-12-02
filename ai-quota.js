@@ -2,6 +2,7 @@
   'use strict';
   const $ = selector => document.querySelector(selector);
   const state = { session: null, provider: null, companies: [], users: [], companyId: '', company: null, history: [], tab: 'quota', busy: false, member: null, review: null, returnFocus: null, reviewReturnFocus: null };
+  const account = window.createTagtogAccountMenu($('.account-control'), {returnTo: '/admin/ai-quota'});
   const integerFormat = new Intl.NumberFormat('id-ID');
   const dateFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const monthFormat = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', month: 'long', year: 'numeric' });
@@ -463,13 +464,14 @@
   $('#review-dialog').addEventListener('cancel', event => { if (state.busy) event.preventDefault(); });
   $('#review-dialog').addEventListener('close', () => { state.review = null; if (state.reviewReturnFocus?.isConnected) state.reviewReturnFocus.focus(); else $('#history-tab').focus(); });
   window.addEventListener('pagehide', () => { $('#provider-key').value = ''; });
+  window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
   (async () => {
     try {
       state.session = await api('/api/session');
       if (state.session?.isAdmin !== true) throw new Error('Akses ditolak. Pengaturan ini hanya untuk administrator platform TAGTOG.');
-      const user = state.session.user || {};
-      $('#admin-profile').replaceChildren(element('div', { class: 'profile-row' }, element('span', { class: 'avatar', 'aria-hidden': 'true' }, nameOf(user).slice(0, 1).toUpperCase()), element('span', {}, element('strong', {}, nameOf(user)), element('small', {}, 'Administrator platform'))));
+      account.setSession(state.session);
+      $('#platform-admin-nav').hidden = state.session.platformAdminManagement !== true;
       setBusy(true);
       await loadAll();
       $('#ai-content').hidden = false;

@@ -3,6 +3,8 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const {createCentralPermissions,requestRoute:centralPermissionRoute,rosterRoute:centralRosterRoute}=require('./central-permissions.cjs');
+const {readCompanyReadiness}=require('./company-readiness.cjs');
 const {createDataSync,settingsFor,SyncError}=require('./company-sync.cjs');
 const {parseCrmHandoff}=require('./crm-handoff.cjs');
 const {serviceSettingsFor,createServiceAuth}=require('./service-auth.cjs');
@@ -11,17 +13,58 @@ const {createBackgroundControl}=require('./background-control.cjs');
 const {createBackgroundAlerts}=require('./background-alerts.cjs');
 const {createAiQuotaService,AiQuotaError}=require('./ai-quota.cjs');
 const {createAiHttp,AiHttpError}=require('./ai-http.cjs');
+const {createIamRouting,createLoginRoutingLookup,validateLoginLookupConfig,normalizeEmail,validLookupEmail}=require('./iam-routing.cjs');
+const {createAccountApplicationAccess}=require('./account-application-access.cjs');
+const {readDirectoryApplicationMappings}=require('./directory-application-mappings.cjs');
+const {createPmsStaffOnboarding,needsLink}=require('./pms-staff-onboarding.cjs');
+const {createStaffProvisioning}=require('./staff-provisioning.cjs');
+const {readEnrollment,enrollOfficeEmsUser}=require('./office-ems-enrollment.cjs');
+const {activeEms,createPackageEmsSetup}=require('./package-ems-setup.cjs');
+const {createAccountActivation,validateActivationConfig}=require('./account-activation.cjs');
+const {createLoginThrottle,loginSource}=require('./login-throttle.cjs');
+const defaultIamTimeoutMs=8000;
+const maxModernLoginTimeoutMs=50000;
+const maxModernInitialIdentityTimeoutMs=15000;
+const adminPasswordRoute=/^\/users\/([1-9]\d*)\/password$/;
+const platformAdminRoute=/^\/platform-admins(?:\/([1-9]\d*)(\/password)?)?$/;
+const tagtogAdminPackageRoute=/^\/api\/tagtog-admin\/companies\/([1-9]\d*)\/(package|ems-staff-setup)$/;
+const tagtogAdminStaffRoute=/^\/api\/tagtog-admin\/companies\/([1-9]\d*)\/staff(?:\/([1-9]\d*)\/(package-access|status|password))?$/;
+const officeStaffPasswordRoute=/^\/api\/office\/staff\/([1-9]\d*)\/password$/;
+const packageAccessRoute=/^\/users\/([1-9]\d*)\/package-access$/;
+const officeStaffRoute=/^\/api\/office\/staff(?:\/([1-9]\d*)\/(status|package-access))?$/;
+const officeEmsRoute=/^\/api\/office\/staff\/([1-9]\d*)\/ems-(settings|checkpoints\/([1-9]\d*))$/;
+const officeEmsManagementPrefix='/api/office/ems-admin';
+const officeEmsMemberProfile=/^\/users\/[1-9]\d{0,18}$/;
+const officeEmsMemberStatus=/^\/users\/[1-9]\d{0,18}\/status$/;
+const officeEmsManagementRoutes=[
+  [/^\/session$/,['GET']],
+  [/^\/roles$/,['GET','POST']],
+  [/^\/roles\/[1-9]\d{0,18}$/,['GET','PUT','DELETE']],
+  [/^\/roles\/[1-9]\d{0,18}\/(?:systems|permissions)$/,['GET','PUT']],
+  [/^\/registry\/systems$/,['GET','POST']],
+  [/^\/registry\/systems\/[1-9]\d{0,18}$/,['GET','PUT','DELETE']],
+  [/^\/registry\/systems\/[1-9]\d{0,18}\/status$/,['PATCH']],
+  [/^\/registry\/systems\/[1-9]\d{0,18}\/features$/,['GET','POST']],
+  [/^\/registry\/features\/[1-9]\d{0,18}$/,['PUT','DELETE']],
+  [/^\/users$/,['GET','POST']],
+  [officeEmsMemberProfile,['PUT','DELETE']],
+  [officeEmsMemberStatus,['PATCH']],
+  [/^\/users\/[1-9]\d{0,18}\/roles$/,['PUT']],
+];
+const officeEmsManagementBodyLimit=32*1024;
+const officeEmsCorsHeaders=new Set(['content-type','x-csrf-token']);
+const officeAdminGrantRoute=/^\/office-admins\/([1-9]\d*)$/;
+const packageAccessCodes=new Set(['CRM','PMS','EMS']);
+const followCompanyPackage={mode:'FOLLOW_PACKAGE',applications:[]};
+const defaultTagtogAdminPermissions=['VIEW_PACKAGE','EDIT_PACKAGE'];
+const tagtogStaffPermissions={list:'VIEW_STAFF',create:'CREATE_STAFF','package-access':'EDIT_STAFF_APPS',
+  status:'EDIT_STAFF_STATUS',password:'RESET_STAFF_PASSWORD'};
+const tagtogPermissionCodes=new Set([...defaultTagtogAdminPermissions,...Object.values(tagtogStaffPermissions)]);
 function crmHandoff(url,required=false){try{return parseCrmHandoff(url,required);}catch(error){throw new HttpError(400,error.message);}}
 
 class HttpError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code; }
 }
-
-const officeStaffRoute = /^\/api\/office\/staff(?:\/([1-9]\d*)\/(status|package-access))?$/;
-const packageAccessCodes = new Set(['CRM','PMS','EMS']);
-const normalizeEmail = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
-const validLookupEmail = value => value.length <= 320 && /^[^\s@\u0000-\u001f\u007f-\u009f]+@[^\s@\u0000-\u001f\u007f-\u009f]+\.[^\s@\u0000-\u001f\u007f-\u009f]+$/u.test(value);
-const isOfficeAdmin = user => user?.status === 'ACTIVE' && activeCompany(user) !== null && user.officeAdmin === true;
 function readPackageAccess(value) {
   const mode=value?.mode, applications=value?.applications;
   if (!['FOLLOW_PACKAGE','RESTRICTED'].includes(mode)||!Array.isArray(applications)
@@ -30,6 +73,13 @@ function readPackageAccess(value) {
     throw new HttpError(400,'Pilih aturan akses aplikasi akun yang valid.');
   }
   return {mode,applications:[...applications].sort()};
+}
+function confirmPackageAccess(account, expected, message) {
+  const actual=account?.packageAccess;
+  if (!Number.isSafeInteger(actual?.version)||actual.version<1||actual.mode!==expected.mode
+      || !Array.isArray(actual.applications)||[...actual.applications].sort().join(',')!==expected.applications.join(',')) {
+    throw new HttpError(502,message);
+  }
 }
 function validatedStaffCreation(result) {
   const {limit,used,remaining}=result||{};
@@ -61,8 +111,10 @@ function readCompanyWithOwner(body) {
   }
   return {company:{code:code.toUpperCase(),name,status:'ACTIVE'},owner:{email,fullName,password}};
 }
-
 const randomId = () => crypto.randomBytes(32).toString('base64url');
+const positiveId = id => Number.isSafeInteger(id) && id>0;
+const validCompanyScope = ids => Array.isArray(ids) && ids.length<=500 &&
+  ids.every(positiveId) && new Set(ids).size===ids.length;
 const json = (res, status, data) => {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
   res.end(JSON.stringify(data));
@@ -77,7 +129,7 @@ const cookieValue = request => {
 };
 function safeReturnTo(value) {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\r\n]/.test(value)) return '/';
-  try { const parsed = new URL(value, 'http://tagtog.invalid'); return parsed.origin === 'http://tagtog.invalid' ? parsed.pathname + parsed.search : '/'; }
+  try { const parsed = new URL(value, 'http://tagtog.invalid'); return parsed.origin === 'http://tagtog.invalid' && !parsed.pathname.startsWith('//') ? parsed.pathname + parsed.search : '/'; }
   catch { return '/'; }
 }
 function validateSsoRequest(url, config) {
@@ -96,18 +148,31 @@ function applicationCatalog(config) {
   const positive=value=>Number.isSafeInteger(value)&&value>0;
   const origin=value=>{const parsed=new URL(value);if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password||parsed.search||parsed.hash||parsed.pathname!=='/'||parsed.protocol==='http:'&&!['127.0.0.1','localhost','[::1]'].includes(parsed.hostname))throw new Error('Invalid company application address');return parsed.origin;};
   if(!positive(config.companyId))throw new Error('Configure the original company ID');
-  const original={companyId:config.companyId,apps:{pms:{clientId:config.ssoClientId,baseUrl:config.pmsBaseUrl,frontendUrl:config.pmsFrontendUrl,callbackUri:config.pmsCallbackUri},...(config.crmEnabled===true?{crm:{clientId:config.crmSsoClientId,baseUrl:config.crmBaseUrl,frontendUrl:config.crmFrontendUrl,callbackUri:config.crmCallbackUri}}:{}),...(config.emsEnabled===true?{ems:{clientId:config.emsSsoClientId,baseUrl:config.emsBaseUrl,frontendUrl:config.emsFrontendUrl,callbackUri:config.emsCallbackUri}}:{})}};
+  if(config.pmsEnabled!==undefined&&typeof config.pmsEnabled!=='boolean')throw new Error('Invalid PMS enablement');
+  const original={companyId:config.companyId,apps:{}};
+  if(config.pmsEnabled!==false)original.apps.pms={clientId:config.ssoClientId,baseUrl:config.pmsBaseUrl,frontendUrl:config.pmsFrontendUrl,callbackUri:config.pmsCallbackUri};
+  if(config.crmEnabled===true)original.apps.crm={clientId:config.crmSsoClientId,baseUrl:config.crmBaseUrl,frontendUrl:config.crmFrontendUrl,callbackUri:config.crmCallbackUri};
+  if(config.emsEnabled===true)original.apps.ems={clientId:config.emsSsoClientId,baseUrl:config.emsBaseUrl,frontendUrl:config.emsFrontendUrl,callbackUri:config.emsCallbackUri,scannerOrigin:config.emsScannerOrigin};
+  else if (config.emsScannerOrigin!==undefined) throw new Error('Scanner origin requires an enabled EMS workspace');
   if(config.companyInstances!==undefined&&!Array.isArray(config.companyInstances))throw new Error('Invalid company application catalog');
-  const companies=new Set(),clients=new Set(),addresses=new Set([config.portalOrigin,config.iamBaseUrl]),rows=[];
+  const companies=new Set(),clients=new Set(),addresses=new Set([config.portalOrigin,config.iamBaseUrl,config.legacyIamBaseUrl]),rows=[];
   for(const company of [original,...(config.companyInstances||[])]){
     if(!company||!positive(company.companyId)||companies.has(company.companyId)||!company.apps||typeof company.apps!=='object'||Array.isArray(company.apps))throw new Error('Duplicate or invalid company application catalog');
     companies.add(company.companyId);
     for(const [id,app] of Object.entries(company.apps)){
       if(!['pms','crm','ems'].includes(id)||!app||typeof app.clientId!=='string'||!app.clientId.match(/^[A-Za-z0-9_-]{1,80}$/)||clients.has(app.clientId))throw new Error('Duplicate or invalid company application client');
       const baseUrl=origin(app.baseUrl),frontendUrl=origin(app.frontendUrl);
-      if(baseUrl===frontendUrl||addresses.has(baseUrl)||addresses.has(frontendUrl)||app.callbackUri!==frontendUrl+'/api/tagtog/callback')throw new Error('Company application storage endpoints or callback overlap');
+      const launchOnly=config.cloneLaunchOnly===true && company===original && ['crm','ems'].includes(id) && baseUrl===frontendUrl;
+      if(launchOnly && (config.dataSync || config.backgroundSync))throw new Error('A dedicated backend is required for sync');
+      if((baseUrl===frontendUrl && !launchOnly)||addresses.has(baseUrl)||addresses.has(frontendUrl)||app.callbackUri!==frontendUrl+'/api/tagtog/callback')throw new Error('Company application storage endpoints or callback overlap');
       clients.add(app.clientId);addresses.add(baseUrl);addresses.add(frontendUrl);
-      rows.push(Object.freeze({id,companyId:company.companyId,clientId:app.clientId,baseUrl,frontendUrl,callbackUri:app.callbackUri}));
+      const scannerOrigin=app.scannerOrigin===undefined ? undefined : origin(app.scannerOrigin);
+      if (scannerOrigin!==undefined) {
+        if (id!=='ems' || addresses.has(scannerOrigin)) throw new Error('Scanner origin must be separate from other application addresses');
+        addresses.add(scannerOrigin);
+      }
+      rows.push(Object.freeze({id,companyId:company.companyId,clientId:app.clientId,baseUrl,launchOnly,frontendUrl,callbackUri:app.callbackUri,
+        ...(scannerOrigin && {scannerOrigin})}));
     }
   }
   return Object.freeze(rows);
@@ -120,7 +185,41 @@ async function readJson(request,limit=16384) {
   catch { throw new HttpError(400,'Invalid request.'); }
 }
 function roleCodes(user) { return (user?.roles || []).map(role => typeof role==='string'?role:role.code); }
-function isAdmin(user) { return user?.platformAdmin===true && user.company==null && roleCodes(user).includes('SUPER_ADMIN'); }
+function isAdmin(user) { return user?.passwordChangeRequired!==true && user?.platformAdmin===true && user.company==null && roleCodes(user).includes('SUPER_ADMIN'); }
+function isTagtogAdmin(user) {
+  return user?.status==='ACTIVE' && user.company==null && user.platformAdmin!==true &&
+    user.passwordChangeRequired!==true && roleCodes(user).includes('TAGTOG_ADMIN');
+}
+function explicitTagtogPermissions(value) {
+  if (!Array.isArray(value) || value.some(permission=>!tagtogPermissionCodes.has(permission)) ||
+      new Set(value).size!==value.length) return null;
+  const permissions=new Set(value);
+  if (permissions.has('EDIT_PACKAGE')) permissions.add('VIEW_PACKAGE');
+  if (Object.values(tagtogStaffPermissions).some(permission=>permissions.has(permission))) permissions.add('VIEW_STAFF');
+  return [...permissions].sort();
+}
+function tagtogPermissions(user) {
+  if (!isTagtogAdmin(user)) return [];
+  if (user.tagtogAdminPermissions===undefined) return defaultTagtogAdminPermissions;
+  return explicitTagtogPermissions(user.tagtogAdminPermissions)??[];
+}
+function requireTagtogPermission(session,permission) {
+  if (!tagtogPermissions(session.user).includes(permission)) {
+    throw new HttpError(403,'Izin untuk tindakan ini belum diberikan.','TAGTOG_PERMISSION_REQUIRED');
+  }
+}
+function isOfficeAdmin(user) { return user?.officeAdmin===true && user.status==='ACTIVE' && activeCompany(user)!==null; }
+const platformAdminPage = '/admin/platform-admins';
+const isAdminPage = pathname => pathname==='/admin'||pathname==='/admin/ai-quota'||pathname===platformAdminPage;
+const canOpenAdminPage = (page,user) => isAdmin(user) || (page==='/admin' && isTagtogAdmin(user));
+function pageAfterLogin(value, user) {
+  if (user.passwordChangeRequired===true) return '/set-password';
+  const destination=safeReturnTo(value);
+  const page=destination.split('?')[0];
+  if ((isAdminPage(page)&&!canOpenAdminPage(page,user)) || (page==='/office'&&!isOfficeAdmin(user))) return '/';
+  if (page==='/' && isTagtogAdmin(user)) return '/admin';
+  return destination;
+}
 function activeCompany(user) {const company=user?.company;return Number.isSafeInteger(company?.id)&&company.id>0&&company.status==='ACTIVE'?company.id:null;}
 
 function createPortalServer(options={}) {
@@ -141,13 +240,82 @@ function createPortalServer(options={}) {
   }
   if (config.crmEnabled && (config.crmEnabled !== true || config.crmSsoClientId === config.ssoClientId || config.crmCallbackUri !== config.crmFrontendUrl+'/api/tagtog/callback')) throw new Error('Invalid CRM client registration');
   if (config.emsEnabled && (config.emsEnabled !== true || !config.emsSsoClientId || [config.ssoClientId, config.crmEnabled && config.crmSsoClientId].includes(config.emsSsoClientId) || config.emsCallbackUri !== config.emsFrontendUrl+'/api/tagtog/callback')) throw new Error('Invalid EMS client registration');
+  if(config.loginTrustLocalProxy!==undefined&&typeof config.loginTrustLocalProxy!=='boolean')throw new Error('Invalid login proxy trust configuration');
+  if(config.packageAccessPolicy!==undefined&&typeof config.packageAccessPolicy!=='boolean')throw new Error('Invalid package access policy configuration');
+  if(config.officeOwnerOnCreate!==undefined&&typeof config.officeOwnerOnCreate!=='boolean')throw new Error('Invalid first owner configuration');
+  const packageAccessPolicy=config.packageAccessPolicy===true;
+  if(config.nativePermissionOwner!==undefined && !['application','portal'].includes(config.nativePermissionOwner)) {
+    throw new Error('Invalid native permission owner');
+  }
+  const applicationOwnedPermissions=config.nativePermissionOwner==='application';
+  if(config.loginModernTimeoutMs!==undefined&&(!Number.isSafeInteger(config.loginModernTimeoutMs)||config.loginModernTimeoutMs<defaultIamTimeoutMs||config.loginModernTimeoutMs>maxModernLoginTimeoutMs))throw new Error('Invalid modern IAM login timeout');
+  const routing=createIamRouting(config);
+  const loginRoutingLookup=createLoginRoutingLookup({
+    config,routing,fetch:config.fetch,makeError:(status,message)=>new HttpError(status,message),
+  });
+  const activateAccount=createAccountActivation({
+    helper:config.accountActivationHelper, keyFile:config.accountActivationHelperKeyFile, routing, fetch:config.fetch,
+    makeError:(status,message)=>new HttpError(status,message)
+  });
+  config.legacyIamBaseUrl=routing.legacy;
   config.applicationCatalog=applicationCatalog(config);
-  if (config.officeOwnerOnCreate !== undefined && typeof config.officeOwnerOnCreate !== 'boolean') throw new Error('Invalid first owner configuration');
-  const officeTools = config.officeOwnerOnCreate === true;
+  const officeEmsClients=new Map();
+  if (config.officeEmsManagementDist!==undefined && (typeof config.officeEmsManagementDist!=='string' || !path.isAbsolute(config.officeEmsManagementDist))) {
+    throw new Error('Configure an absolute EMS Management build directory');
+  }
+  if (config.officeEmsSettings!==undefined && !Array.isArray(config.officeEmsSettings)) {
+    throw new Error('Invalid office EMS settings configuration');
+  }
+  for (const row of config.officeEmsSettings||[]) {
+    const app=config.applicationCatalog.find(item=>item.companyId===row?.companyId&&item.id==='ems');
+    if (!app || officeEmsClients.has(app.companyId) || typeof row.clientSecret!=='string' || row.clientSecret.length<32) {
+      throw new Error('Invalid office EMS client registration');
+    }
+    officeEmsClients.set(app.companyId,{...app,clientSecret:row.clientSecret});
+  }
+  const accountAppAccess=routing.enabled?createAccountApplicationAccess({
+    iam, makeError:(status,message)=>new HttpError(status,message), applicationCatalog:config.applicationCatalog
+  }):null;
+  const centralPermissions=applicationOwnedPermissions ? null : createCentralPermissions({
+    settings:config.centralPermissions,catalog:config.applicationCatalog,fetch:config.fetch,
+    reservedOrigins:[config.portalOrigin,config.iamBaseUrl,config.legacyIamBaseUrl],
+    getAccess:accountAppAccess?.managementAccess,getRoster:accountAppAccess?.managementDirectory,
+    makeError:(status,message)=>new HttpError(status,message)
+  });
+  const staffPmsInstance=routing.pmsStaffOnboarding
+    ?config.applicationCatalog.find(app=>app.id==='pms'&&app.companyId===config.companyId):null;
+  const pmsStaffOnboarding=staffPmsInstance?createPmsStaffOnboarding({
+    companyId:config.companyId, iam, accountAppAccess,
+    ensureReady:()=>ensureInstance(config.companyId,'pms',true),
+    provision:(session,subject)=>upstream(staffPmsInstance.baseUrl,`/api/tagtog/admin/links/${subject}/provision`,{method:'POST',token:session.accessToken}),
+    makeError:(status,message,code)=>new HttpError(status,message,code)
+  }):null;
+  const hasWorkspaceApplications=config.applicationCatalog.length>0;
+  const delegatedEmsStaff=(session,companyId)=>iam(session,'/api/tagtog-admin/companies/'+companyId+'/ems-staff');
+  const staffProvisioning = applicationOwnedPermissions && packageAccessPolicy ? createStaffProvisioning({
+    catalog:config.applicationCatalog, iam, ensureReady:ensureInstance,
+    readEntitlement:(session,companyId,userId)=>isTagtogAdmin(session.user)
+      ? iam(session,'/api/tagtog-admin/companies/'+companyId+'/ems-staff/'+userId)
+      : iam(session,'/api/users/'+userId+'/staff-entitlements?companyId='+companyId),
+    provision:(session, instance, subject, body)=>upstream(instance.baseUrl, '/api/tagtog/admin/links/'+subject+'/provision',
+      {method:'POST',token:session.accessToken,body,timeoutMs:15000}),
+    makeError:(status,message)=>new HttpError(status,message)
+  }) : null;
+  const packageEmsSetup = staffProvisioning ? createPackageEmsSetup({
+    iam,
+    readPackage:(session,companyId)=>iam(session,(isTagtogAdmin(session.user)?'/api/tagtog-admin':'/api')+'/companies/'+companyId+'/package'),
+    readDelegatedStaff:delegatedEmsStaff,
+    delegated:session=>isTagtogAdmin(session.user),
+    provision:(session,companyId,userId)=>staffProvisioning.run(session,companyId,userId,{},'EMS'),
+    sessionActive:session=>!session.signingOut && session.expiresAt>Date.now() &&
+      (isAdmin(session.user)||tagtogPermissions(session.user).includes('EDIT_PACKAGE'))
+  }) : null;
   const aiQuota=config.aiQuota?createAiQuotaService({stateDirectory:config.aiQuota.stateDirectory,allowedBaseUrls:config.aiQuota.allowedBaseUrls,fetch:config.fetch}):null;
   const aiHttp=createAiHttp({settings:config.aiQuota,catalog:config.applicationCatalog,iamOrigin:config.iamBaseUrl,fetch:config.fetch,service:aiQuota});
   const secure=new URL(config.portalOrigin).protocol==='https:';
-  const sessions=new Map(); const loginAttempts=new Map();
+  const sessions=new Map();
+  const loginThrottle=createLoginThrottle({limited:()=>new HttpError(429,'Too many sign-in attempts. Wait one minute.')});
+  const passwordChangeThrottle=createLoginThrottle({limited:()=>new HttpError(429,'Terlalu banyak percobaan. Coba lagi dalam satu menit.')});
   const serviceAuth=createServiceAuth({settings:config.backgroundSync||null,catalog:config.applicationCatalog,syncSettings:config.dataSync||null,iamOrigin:config.iamBaseUrl,fetch:config.fetch});
   const backgroundStore=createBackgroundStore({directory:config.backgroundSync?.stateDirectory||null,companyIds:serviceAuth.companyIds()});
   const dataSync=createDataSync({settings:config.dataSync||null,catalog:config.applicationCatalog,iamOrigin:config.iamBaseUrl,fetch:config.fetch,iam:(session,endpoint,options)=>iam(session,endpoint,options),ensureInstance:(companyId,app)=>ensureInstance(companyId,app,true),assertAccess:assertDataSyncAccess,isServiceSession:session=>serviceAuth.isServiceSession(session),backgroundManaged:(companyId,projectId)=>serviceAuth.available(companyId)&&backgroundStore.get(companyId,projectId)?.enabled===true});
@@ -157,34 +325,110 @@ function createPortalServer(options={}) {
   function setCookie(res, id, ttl=Math.floor(config.sessionTtlMs/1000)) { res.setHeader('Set-Cookie',`tagtog_session=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ttl}${secure?'; Secure':''}`); }
   function clearCookie(res) {setCookie(res,'',0);}
   function assertOrigin(request) {if (request.headers.origin!==config.portalOrigin) throw new HttpError(403,'This request must come from the TAGTOG portal.');}
-  function assertCsrf(request, session) {
+  function assertCsrf(request, session, expected=session.csrfToken) {
     const supplied=String(request.headers['x-csrf-token']||'');
-    if (!/^[A-Za-z0-9_-]{43}$/.test(supplied) || !crypto.timingSafeEqual(Buffer.from(supplied),Buffer.from(session.csrfToken))) throw new HttpError(403,'Reload the portal and try again.');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(supplied) || !crypto.timingSafeEqual(Buffer.from(supplied),Buffer.from(expected))) throw new HttpError(403,'Reload the portal and try again.');
   }
-  async function upstream(base, endpoint, {token,method='GET',body}={}) {
+  async function upstream(base, endpoint, {token,method='GET',body,timeoutMs=defaultIamTimeoutMs,includeStatus=false}={}) {
     let response;
-    try {response=await config.fetch(base+endpoint,{method,headers:{Accept:'application/json',...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(8000),redirect:'error'});}
+    try {response=await config.fetch(base+endpoint,{method,headers:{Accept:'application/json',...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(timeoutMs),redirect:'error'});}
     catch {throw new HttpError(503,'The sign-in service is unavailable. Try again shortly.');}
     let payload=null;
+    const passwordChange=endpoint==='/api/me/password'||officeStaffPasswordRoute.test(endpoint)||
+      endpoint.match(tagtogAdminStaffRoute)?.[3]==='password'||
+      (endpoint.startsWith('/api/')&&(adminPasswordRoute.test(endpoint.slice(4))||Boolean(endpoint.slice(4).match(platformAdminRoute)?.[2])));
+    if (response.ok&&passwordChange&&response.status!==204) throw new HttpError(502,'Perubahan password belum dapat dikonfirmasi.');
     if (response.status!==204) {try {payload=await response.json();} catch {if(response.ok)throw new HttpError(502,'The sign-in service returned an invalid response.');}}
     if (!response.ok) {
-      if (response.status===409 && ['OFFICE_STAFF_LIMIT_REACHED','PACKAGE_INACTIVE'].includes(payload?.error?.code)) {
-        const {code}=payload.error;
-        const message=code==='PACKAGE_INACTIVE'
-          ? 'Paket perlu aktif sebelum membuat akun staf.'
-          : endpoint.endsWith('/staff-creation') ? 'Batas slot tidak boleh lebih kecil dari jumlah akun aktif.' : 'Slot akun kantor sudah penuh.';
-        throw new HttpError(409,message,code);
+      if (/^\/api\/tagtog\/admin\/companies\/[1-9]\d*\/first-super-admin$/.test(endpoint)) {
+        if (response.status===409) throw new HttpError(409,'Kantor sudah memiliki Super Admin EMS. Buka kembali pengaturan untuk melihatnya.');
+        if (response.status===422) throw new HttpError(422,'Staf ini belum memiliki profil EMS aktif dengan akses kantor yang sesuai.');
       }
-      const conflict=endpoint==='/api/companies/with-owner'?'Kode kantor atau email owner sudah digunakan. Periksa akun dan kantor yang ada.':/^\/api\/companies\/[1-9]\d*\/package$/.test(endpoint)?'Paket sudah diubah admin lain. Muat ulang paket sebelum menyimpan.':endpoint.startsWith('/api/companies')?'Kode company sudah digunakan atau company masih memiliki anggota.': 'This account needs an explicit link to the correct existing application user.';
+      if (passwordChange&&response.status===400&&payload?.error?.code==='CURRENT_PASSWORD_INVALID') {
+        throw new HttpError(400,'Password saat ini salah.','CURRENT_PASSWORD_INVALID');
+      }
+      if (passwordChange&&response.status===400&&payload?.error?.code==='PASSWORD_UNCHANGED') {
+        throw new HttpError(400,'Pilih password baru yang berbeda dari password pengguna saat ini.','PASSWORD_UNCHANGED');
+      }
+      if (response.status===409 && payload?.error?.code==='OFFICE_STAFF_LIMIT_REACHED') {
+        const message=endpoint.endsWith('/staff-creation')
+          ? 'Batas akun tidak bisa lebih kecil dari jumlah staf aktif.'
+          : 'Kantor ini sudah mencapai batas akun staf aktif.';
+        throw new HttpError(409,message,'OFFICE_STAFF_LIMIT_REACHED');
+      }
+      if (response.status===409 && payload?.error?.code==='PACKAGE_INACTIVE') {
+        throw new HttpError(409,'Paket kantor harus aktif untuk menambah atau mengaktifkan staf.','PACKAGE_INACTIVE');
+      }
+      const conflict=endpoint==='/api/companies/with-owner'?'Kode kantor atau email owner sudah digunakan. Periksa akun dan kantor yang ada.'
+        :/^\/api\/(?:tagtog-admin\/)?companies\/[1-9]\d*\/package$/.test(endpoint)?'Paket sudah diubah admin lain. Muat ulang paket sebelum menyimpan.'
+        :endpoint==='/api/platform-admins'?'Email admin sudah terdaftar. Periksa daftar akun.'
+        :/^\/api\/platform-admins\/[1-9]\d*$/.test(endpoint)?'Pengaturan admin sudah berubah. Buka kembali akun sebelum menyimpan.'
+        :/\/package-access$/.test(endpoint)?'Pengaturan akses akun sudah berubah atau masih memakai aturan lama. Buka kembali Info akun.'
+        :((packageAccessPolicy&&endpoint==='/api/users')||endpoint==='/api/office/staff'||/^\/api\/tagtog-admin\/companies\/[1-9]\d*\/staff$/.test(endpoint))&&method==='POST'?'Email akun sudah terdaftar. Cari akun yang ada di daftar pengguna.'
+        :endpoint.startsWith('/api/companies')?'Kode company sudah digunakan atau company masih memiliki anggota.': 'This account needs an explicit link to the correct existing application user.';
       const message=response.status===401?'Your sign-in details or session are not valid.':response.status===403?'You do not have permission for this action.':response.status===409?conflict:response.status===400?'Please check the entered details.':'The request could not be completed.';
-      throw new HttpError([400,401,403,404,409,422,429].includes(response.status)?response.status:502,message);
+      const pmsLinkConflict=response.status===409&&/^\/api\/tagtog\/admin\/links\/[1-9]\d*\/provision$/.test(endpoint)
+        &&[payload?.code,payload?.error?.code,payload?.error,payload?.message].includes(needsLink);
+      throw new HttpError([400,401,403,404,409,422,429].includes(response.status)?response.status:502,message,pmsLinkConflict?needsLink:undefined);
     }
-    return payload && Object.hasOwn(payload,'data') ? payload.data : payload;
+    const data=payload && Object.hasOwn(payload,'data') ? payload.data : payload;
+    return includeStatus ? {data,status:response.status} : data;
+  }
+  const legacySession = session => session.issuer===routing.legacy;
+  const canChangePassword = session => session.issuer===routing.modern;
+  async function selectIam(email, pmsStaff=false) {
+    try {return await (pmsStaff ? routing.selectPms(email) : routing.select(email));}
+    catch {throw new HttpError(503,'The sign-in service is unavailable. Try again shortly.');}
+  }
+  async function resolveLoginIssuer(email, pmsStaff) {
+    const issuer=await selectIam(email,pmsStaff);
+    if (!loginRoutingLookup||pmsStaff||issuer!==routing.legacy) return {issuer};
+    if (!validLookupEmail(email)) return {issuer:null};
+    // Only a new, registered modern identity can override the legacy default.
+    const legacy=await loginRoutingLookup(routing.legacy,email);
+    if (legacy.exists) return {issuer:routing.legacy};
+    const modern=await loginRoutingLookup(routing.modern,email);
+    return modern.registered ? {issuer:routing.modern,subject:modern.subject} : {issuer:null};
+  }
+  async function registerStaffLogin(body) {
+    const email=normalizeEmail(body.email);
+    if (!validLookupEmail(email)) throw new HttpError(400,'Gunakan alamat email yang valid.');
+    if ((await loginRoutingLookup(routing.legacy,email)).exists
+        ||(await loginRoutingLookup(routing.modern,email)).exists) {
+      throw new HttpError(409,'Email sudah terdaftar. Cari akun yang sudah ada sebelum menambahkan staf.');
+    }
+    return {...body,email,registerPortalLogin:true};
+  }
+  async function updateStaffProfile(session,targetId,body) {
+    if ((!applicationOwnedPermissions && !centralPermissions?.accountManagement) || legacySession(session) || session.issuer!==routing.modern)
+      throw new HttpError(404,'Pengaturan profil staf belum tersedia.');
+    if (!Number.isSafeInteger(targetId)||targetId===session.user.id||
+        Object.keys(body).sort().join(',')!=='companyId,email,expectedEmail,expectedName,fullName'||
+        !Number.isSafeInteger(body.companyId)||body.companyId<1)
+      throw new HttpError(400,'Pilih staf dan company yang valid.');
+    const email=normalizeEmail(body.email);
+    const fullName=typeof body.fullName==='string'?body.fullName.trim():'';
+    if (!validLookupEmail(email)||!fullName||fullName.length>160||/[\u0000-\u001f\u007f]/.test(fullName))
+      throw new HttpError(400,'Periksa nama dan alamat email staf.');
+    const target=await iam(session,'/api/users/'+targetId);
+    if (target?.id!==targetId||target.company?.id!==body.companyId||target.platformAdmin===true||roleCodes(target).includes('SUPER_ADMIN'))
+      throw new HttpError(404,'Staf tidak ditemukan di company ini.');
+    if (target.email!==body.expectedEmail||target.fullName!==body.expectedName)
+      throw new HttpError(409,'Profil staf sudah berubah. Muat ulang lalu coba lagi.');
+    if (email!==target.email) {
+      if (loginRoutingLookup) await registerStaffLogin({email});
+      else if (await selectIam(email)!==routing.modern) throw new HttpError(409,'Alamat baru belum dapat dipakai untuk masuk TAGTOG.');
+    }
+    const result=await iam(session,'/api/users/'+targetId+'/profile',{method:'PUT',body:{...body,email,fullName}});
+    if (result?.id!==targetId||result.email!==email||result.fullName!==fullName)
+      throw new HttpError(502,'IAM belum mengonfirmasi perubahan profil. Muat ulang sebelum mencoba lagi.');
+    if (email!==target.email) revokePortalSessions(session.issuer,targetId);
+    return result;
   }
   async function refresh(session,force=false) {
     if (!force && session.accessExpiresAt>Date.now()+30000) return;
     if (!session.refreshing) session.refreshing=(async()=>{
-      const result=await upstream(config.iamBaseUrl,'/api/auth/refresh',{method:'POST',body:{refreshToken:session.refreshToken}});
+      const result=await upstream(session.issuer,'/api/auth/refresh',{method:'POST',body:{refreshToken:session.refreshToken}});
       if (!result?.accessToken || !result.refreshToken || !Number.isFinite(result.expiresIn)) throw new HttpError(502,'The sign-in service returned an invalid session.');
       session.accessToken=result.accessToken; session.refreshToken=result.refreshToken; session.accessExpiresAt=Date.now()+result.expiresIn*1000;
     })().finally(()=>{session.refreshing=null;});
@@ -193,39 +437,332 @@ function createPortalServer(options={}) {
   async function iam(session,endpoint,options={}) {
     if(serviceAuth.isServiceSession(session)){if(endpoint!=='/api/sso/authorize'||options.method!=='POST')throw new BackgroundError(403,'Worker hanya dapat meminta akses penghubung data.');return serviceAuth.authorize(session,options.body);}
     await refresh(session);
-    try {return await upstream(config.iamBaseUrl,endpoint,{...options,token:session.accessToken});}
-    catch(error) {if(error.status!==401)throw error;await refresh(session,true);return upstream(config.iamBaseUrl,endpoint,{...options,token:session.accessToken});}
+    try {return await upstream(session.issuer,endpoint,{...options,token:session.accessToken});}
+    catch(error) {if(error.status!==401)throw error;await refresh(session,true);return upstream(session.issuer,endpoint,{...options,token:session.accessToken});}
   }
-  async function authenticate(request,res,{optional=false,admin=false}={}) {
+  async function identity(session,initialTimeoutMs) {
+    const user=initialTimeoutMs===undefined
+      ? await iam(session,'/api/me')
+      : await upstream(session.issuer,'/api/me',{token:session.accessToken,timeoutMs:initialTimeoutMs});
+    if (routing.enabled && (!Number.isSafeInteger(user?.id) || user.id<1
+      || normalizeEmail(user.email)!==session.email
+      || (session.user && user.id!==session.user.id)
+      || (session.pmsStaff && activeCompany(user)!==config.companyId))) {
+      throw new HttpError(403,'Your sign-in details or session are not valid.');
+    }
+    return legacySession(session) ? {...user,company:null,platformAdmin:false,officeAdmin:false,passwordChangeRequired:false,
+      roles:(user.roles||[]).filter(role=>(typeof role==='string'?role:role.code)!=='TAGTOG_ADMIN')} : user;
+  }
+  async function authenticate(request,res,{optional=false,admin=false,allowPasswordSetup=false}={}) {
     const id=cookieValue(request); const session=sessions.get(id);
     if (!session || session.signingOut || session.expiresAt<=Date.now()) {sessions.delete(id);if(id)clearCookie(res);if(optional)return null;throw new HttpError(401,'Please sign in to TAGTOG.');}
-    try {session.user=await iam(session,'/api/me');} catch(error) {if(error.status===401 || error.status===403){sessions.delete(id);clearCookie(res);if(optional)return null;}throw error;}
+    try {session.user=await identity(session);} catch(error) {if(error.status===401 || error.status===403){sessions.delete(id);clearCookie(res);if(optional)return null;}throw error;}
     if (sessions.get(id)!==session || session.signingOut || session.user?.status!=='ACTIVE') {sessions.delete(id);clearCookie(res);if(optional)return null;throw new HttpError(401,'Your account is not active.');}
+    if (session.user.passwordChangeRequired===true && !allowPasswordSetup) {
+      throw new HttpError(403,'Ganti password sementara sebelum membuka TAGTOG.','PASSWORD_CHANGE_REQUIRED');
+    }
     if (admin && !isAdmin(session.user)) throw new HttpError(403,'Administrator access is required.');
     return session;
   }
+  const officeStaffEnabled = session => session.issuer===routing.modern && typeof session.user?.officeAdmin==='boolean';
+  const canChangeOfficeStaffPassword = session => officeStaffEnabled(session) && isOfficeAdmin(session.user) &&
+    !session.pmsStaff && (config.officeStaffPasswordEnabled ?? typeof session.user.passwordChangeRequired==='boolean');
+  const officeOwnerOnCreate = session => config.officeOwnerOnCreate===true && session.issuer===routing.modern && isAdmin(session.user);
+  async function sessionView(session) {
+    if (session.user.passwordChangeRequired===true) {
+      return {user:session.user,passwordChangeRequired:true,canChangePassword:true,csrfToken:session.csrfToken,apps:[],hasWorkspaceApplications:false};
+    }
+    const [systems,permissions,available]=await Promise.all([iam(session,'/api/me/systems'),iam(session,'/api/me/permissions'),allowedApplications(session)]);
+    const scanner=await hasScannerOnlyScope(session,available.find(app=>app.id==='ems'));
+    const apps=available.map(app=>{
+      const id=app.id==='ems' && scanner ? 'ems-scanner' : app.id;
+      return {id,companyId:app.companyId,launchUrl:config.portalOrigin+'/launch/'+id};
+    });
+    const enabled=dataSync.available(activeCompany(session.user));
+    const managesStaff=isAdmin(session.user)&&!legacySession(session);
+    const officeEmsSettingsEnabled=!scanner && Boolean(await visibleOfficeEmsClient(session,available));
+    const roleNavigation=config.officeEmsUnifiedNavigation===true||Boolean(config.officeEmsManagementDist);
+    const officeStaffCreationSettings=session.issuer===routing.modern && isAdmin(session.user);
+    return {user:session.user,isAdmin:isAdmin(session.user),
+      isTagtogAdmin:isTagtogAdmin(session.user),platformAdminManagement:managesStaff&&typeof session.user.passwordChangeRequired==='boolean',
+      tagtogAdminPermissions:tagtogPermissions(session.user),
+      officeStaffPasswordEnabled:canChangeOfficeStaffPassword(session),
+      officeStaffEnabled:officeStaffEnabled(session),officeStaffCreationSettings,officeOwnerOnCreate:officeOwnerOnCreate(session),officeEmsSettingsEnabled,officeEmsRegistryEnabled:officeEmsSettingsEnabled&&Boolean(config.officeEmsManagementDist),officeEmsRoleAdminEnabled:officeEmsSettingsEnabled&&roleNavigation,officeAdmin:isOfficeAdmin(session.user),centralPermissions:!!centralPermissions&&managesStaff,centralAccountManagement:centralPermissions?.accountManagement===true&&managesStaff,applicationOwnedPermissions:applicationOwnedPermissions&&managesStaff,canChangePassword:canChangePassword(session),...(session.pmsStaff?{signInWorkspace:'pms'}:{}),accountApplicationSettings:!!accountAppAccess&&isAdmin(session.user),packageAccessPolicy:packageAccessPolicy&&managesStaff,...(pmsStaffOnboarding&&isAdmin(session.user)?{pmsStaffOnboardingCompanyId:config.companyId}:{}),csrfToken:session.csrfToken,apps,hasWorkspaceApplications:hasWorkspaceApplications&&!legacySession(session),systems:systems||[],permissions:permissions||[],dataSync:{enabled,available:enabled&&['pms','crm','ems'].every(id=>apps.some(app=>app.id===id))}};
+  }
+  function officeEmsClient(session) {
+    if (session.issuer!==routing.modern || session.user.status!=='ACTIVE' || !activeCompany(session.user)) {
+      throw new HttpError(403,'Akun ini memerlukan kantor aktif untuk mengelola EMS.');
+    }
+    const app=officeEmsClients.get(activeCompany(session.user));
+    if (!app) throw new HttpError(404,'Pengaturan EMS belum tersedia untuk kantor ini.');
+    return app;
+  }
+  async function firstEmsAdmin(request, res, url, session, companyId) {
+    if (session.issuer!==routing.modern || !isAdmin(session.user)) throw new HttpError(403,'Admin TAGTOG diperlukan.');
+    const app=officeEmsClients.get(companyId);
+    if (!app) throw new HttpError(404,'Pengaturan EMS belum tersedia untuk kantor ini.');
+    if (url.search || !Number.isSafeInteger(companyId)) throw new HttpError(400,'Pilih satu kantor.');
+    if (!['GET','PUT'].includes(request.method)) throw new HttpError(405,'Method not allowed.');
+    const saving=request.method==='PUT';
+    const input=saving ? await readJson(request,256) : null;
+    if (saving && (Object.keys(input).join()!=='subject' || typeof input.subject!=='string' ||
+        !/^[1-9]\d*$/.test(input.subject) || !Number.isSafeInteger(Number(input.subject)))) {
+      throw new HttpError(400,'Pilih satu staf.');
+    }
+    const policy=await iam(session,'/api/companies/'+companyId+'/package');
+    if (!activeEms(policy)) throw new HttpError(409,'Paket EMS kantor ini harus aktif.');
+    const users=await iam(session,'/api/users');
+    if (!Array.isArray(users)) throw new HttpError(502,'Daftar staf belum tersedia.');
+    const members=users.filter(user=>activeCompany(user)===companyId && user.status==='ACTIVE'
+      && (user.packageAccess?.mode!=='RESTRICTED' || user.packageAccess.applications?.includes('EMS'))
+      && (user.actorType==null || user.actorType==='HUMAN') && user.platformAdmin!==true && Number.isSafeInteger(user.id) && user.id>0);
+    if (saving && !members.some(user=>String(user.id)===input.subject)) throw new HttpError(422,'Pilih staf aktif di kantor ini.');
+    await ensureInstance(companyId,'ems',true);
+    const endpoint='/api/tagtog/admin/companies/'+companyId+'/first-super-admin';
+    const result=await upstream(app.baseUrl,endpoint,{method:request.method,token:session.accessToken,...(saving?{body:input}:{})});
+    if (result?.companyId!==companyId) throw new HttpError(502,'Kantor belum dikonfirmasi oleh EMS.');
+    if (saving) {
+      if (result.assigned!==true || result.subject!==input.subject) throw new HttpError(502,'Penunjukan belum dikonfirmasi oleh EMS.');
+      return json(res,200,{companyId,subject:result.subject,assigned:true});
+    }
+    if (typeof result.configured!=='boolean' || !Array.isArray(result.managerSubjects) || !Array.isArray(result.eligibleSubjects)) {
+      throw new HttpError(502,'Pengaturan Super Admin belum dikonfirmasi oleh EMS.');
+    }
+    const byId=new Map(members.map(user=>[String(user.id),{id:user.id,name:user.fullName||user.name||user.email,email:user.email}]));
+    const directory=subjects=>subjects.map(id=>byId.get(id)).filter(Boolean);
+    return json(res,200,{companyId,configured:result.configured,managers:directory(result.managerSubjects),
+      candidates:result.configured?[]:directory(result.eligibleSubjects)});
+  }
+  async function officeEmsActorToken(session,app,available) {
+    if (!(available??await allowedApplications(session)).some(item=>item.clientId===app.clientId && item.companyId===app.companyId)) {
+      throw new HttpError(403,'Akses EMS belum diberikan untuk akun ini.');
+    }
+    await ensureInstance(app.companyId,'ems',true);
+    const verifier=randomId();
+    const {code}=await iam(session,'/api/sso/authorize',{method:'POST',body:{clientId:app.clientId,
+      redirectUri:app.callbackUri,codeChallenge:crypto.createHash('sha256').update(verifier).digest('base64url'),codeChallengeMethod:'S256'}})||{};
+    if (typeof code!=='string' || !code) throw new HttpError(502,'Kode SSO EMS belum tersedia.');
+    const {accessToken,user}=await upstream(routing.modern,'/api/sso/token',{method:'POST',body:{clientId:app.clientId,
+      clientSecret:app.clientSecret,redirectUri:app.callbackUri,code,codeVerifier:verifier}})||{};
+    if (typeof accessToken!=='string' || accessToken.length<20 || String(user?.id)!==String(session.user.id)) {
+      throw new HttpError(502,'Sesi SSO EMS belum tersedia.');
+    }
+    if (sessions.get(session.id)!==session || session.signingOut || session.expiresAt<=Date.now()) {
+      throw new HttpError(401,'Sesi TAGTOG sudah berakhir.');
+    }
+    if (session.user.status!=='ACTIVE' || activeCompany(session.user)!==app.companyId) {
+      throw new HttpError(403,'Akses kantor sudah berubah.');
+    }
+    return accessToken;
+  }
+  async function hasScannerOnlyScope(session,app) {
+    if (!app?.scannerOrigin) return false;
+    const verifier=randomId();
+    try {
+      const authorization=await iam(session,'/api/sso/authorize',{method:'POST',timeoutMs:3500,body:{
+        clientId:app.clientId,redirectUri:app.callbackUri,codeChallenge:crypto.createHash('sha256').update(verifier).digest('base64url'),
+        codeChallengeMethod:'S256',
+      }});
+      if (typeof authorization?.code!=='string'||!/^[A-Za-z0-9_-]{32,256}$/.test(authorization.code)) return false;
+      const result=await upstream(app.frontendUrl,'/api/tagtog/scanner-access',{method:'POST',timeoutMs:3500,
+        body:{code:authorization.code,codeVerifier:verifier}});
+      return result?.scope==='SCANNER' && sessions.get(session.id)===session && !session.signingOut &&
+        activeCompany(session.user)===app.companyId;
+    } catch (error) {
+      if (![400,401,403,404,429,502,503,504].includes(error.status)) throw error;
+      return false;
+    }
+  }
+  async function officeEmsManagerToken(session,app,available) {
+    const token=await officeEmsActorToken(session,app,available);
+    const endpoint=app.launchOnly?'/api/office-ems/management/capabilities':'/api/me/tagtog-access';
+    let rights;
+    try {
+      rights=await upstream(app.baseUrl,endpoint,{token});
+    } catch (error) {
+      // EMS may reject an active portal identity that has no native workspace role.
+      if (error.status!==401 && error.status!==403) throw error;
+    }
+    if (rights?.canManageEms!==true || rights.scope!=='WORKSPACE' ||
+        rights.subject!==String(session.user.id) || rights.companyId!==app.companyId) {
+      throw new HttpError(403,'Pengaturan ini memerlukan Super Administrator EMS di kantor ini.');
+    }
+    return token;
+  }
+  async function visibleOfficeEmsClient(session,available) {
+    const app=officeEmsClients.get(activeCompany(session.user));
+    if (!app || session.issuer!==routing.modern || !available.some(item=>item.clientId===app.clientId)) return null;
+    try {
+      await officeEmsManagerToken(session,app,available);
+      return app;
+    } catch (error) {
+      if (error instanceof HttpError) return null;
+      throw error;
+    }
+  }
+  function setOfficeEmsCors(res,origin) {
+    res.setHeader('Access-Control-Allow-Origin',origin);
+    res.setHeader('Access-Control-Allow-Credentials','true');
+  }
+  function officeEmsPreflight(request,res,origin,methods,trustedOrigin) {
+    res.setHeader('Vary','Origin, Access-Control-Request-Method, Access-Control-Request-Headers');
+    const method=request.headers['access-control-request-method'];
+    const rawHeaders=request.headers['access-control-request-headers'];
+    const requested=rawHeaders===undefined ? [] : rawHeaders.split(',').map(value=>value.trim().toLowerCase());
+    if (!trustedOrigin || !methods.includes(method) || requested.some(name=>!officeEmsCorsHeaders.has(name))) {
+      throw new HttpError(403,'Permintaan lintas origin EMS tidak diizinkan.');
+    }
+    setOfficeEmsCors(res,origin);
+    res.setHeader('Access-Control-Allow-Methods',method);
+    if (requested.length) res.setHeader('Access-Control-Allow-Headers',requested.join(', '));
+    res.writeHead(204,{'Cache-Control':'no-store'});
+    res.end();
+  }
+  async function manageOfficeEmsManagement(request,res) {
+    const route=request.url.slice(officeEmsManagementPrefix.length);
+    const grant=officeEmsManagementRoutes.find(([pattern])=>pattern.test(route));
+    if (!grant || !request.url.startsWith(officeEmsManagementPrefix+'/')) throw new HttpError(404,'Pengaturan EMS tidak ditemukan.');
+    const method=request.method;
+    const origin=request.headers.origin;
+    const crossOrigin=origin!==undefined && origin!==config.portalOrigin;
+    const trustedOrigin=crossOrigin && config.officeEmsUnifiedNavigation===true
+      && [...officeEmsClients.values()].some(app=>app.frontendUrl===origin);
+    res.setHeader('Vary','Origin');
+    if (method==='OPTIONS') return officeEmsPreflight(request,res,origin,grant[1],trustedOrigin);
+    if (!grant[1].includes(method)) throw new HttpError(405,'Method not allowed.');
+    if (crossOrigin && !trustedOrigin) throw new HttpError(403,'Origin EMS tidak diizinkan.');
+    const session=await authenticate(request,res);
+    const app=officeEmsClient(session);
+    if (crossOrigin) {
+      if (app.frontendUrl!==origin) throw new HttpError(403,'Origin EMS tidak sesuai dengan kantor ini.');
+      setOfficeEmsCors(res,origin);
+    }
+    const csrfToken=crossOrigin
+      ? crypto.createHmac('sha256',session.csrfToken).update('office-ems-management\0'+origin).digest('base64url')
+      : session.csrfToken;
+    if (route==='/session') {
+      await officeEmsManagerToken(session,app);
+      return json(res,200,{csrfToken,userId:session.user.id,companyId:app.companyId,canCreateUser:isOfficeAdmin(session.user)});
+    }
+    if (method!=='GET' && !crossOrigin) assertOrigin(request);
+    if (crossOrigin || method!=='GET') assertCsrf(request,session,csrfToken);
+    let body;
+    if (method!=='GET' && method!=='DELETE') {
+      if (Number(request.headers['content-length'])>officeEmsManagementBodyLimit) throw new HttpError(413,'Request is too large.');
+      body=await readJson(request,officeEmsManagementBodyLimit);
+    }
+    if (method==='PUT' && officeEmsMemberProfile.test(route)) {
+      const fullName=typeof body.fullName==='string' ? body.fullName.trim() : '';
+      if (Object.keys(body).join(',')!=='fullName' || !fullName || fullName.length>160 || /[\u0000-\u001f\u007f-\u009f]/.test(fullName)) {
+        throw new HttpError(400,'Periksa nama pengguna EMS.');
+      }
+      body={fullName};
+    }
+    if (officeEmsMemberStatus.test(route) &&
+        (Object.keys(body).join(',')!=='status' || !['ACTIVE','INACTIVE'].includes(body.status))) {
+      throw new HttpError(400,'Status pengguna EMS tidak valid.');
+    }
+    if (method==='DELETE' && officeEmsMemberProfile.test(route) &&
+        (request.headers['transfer-encoding']!==undefined || Number(request.headers['content-length'])>0)) {
+      throw new HttpError(400,'Permintaan hapus pengguna EMS tidak menerima isi.');
+    }
+    const newUser=method==='POST' && route==='/users';
+    const fail=(status,message)=>new HttpError(status,message);
+    const input=newUser ? readEnrollment(body,fail) : null;
+    const token=await officeEmsManagerToken(session,app);
+    if (input) {
+      if (!isOfficeAdmin(session.user)) throw fail(403,'Pembuatan akun TAGTOG memerlukan Admin Kantor.');
+      const member=await enrollOfficeEmsUser({input,app,actorId:session.user.id,fail,
+        directory:()=>iam(session,'/api/office/staff'),
+        createStaff:body=>iam(session,'/api/office/staff',{method:'POST',body}),
+        ensureLoginRoute:async email=>{
+          if (loginRoutingLookup) await registerStaffLogin({email});
+          else if (await selectIam(email)!==routing.modern) throw fail(409,'Email ini belum dapat dipakai untuk masuk TAGTOG.');
+        },
+        native:(path,options={})=>upstream(app.baseUrl,'/api/office-ems/management'+path,{...options,token}),
+      });
+      return json(res,201,{data:member,error:null});
+    }
+    const result=await upstream(app.baseUrl,'/api/office-ems/management'+route,{method,body,token,includeStatus:true});
+    if (result.status===204) { res.writeHead(204,{'Cache-Control':'no-store'}); res.end(); return; }
+    return json(res,result.status,{data:result.data,error:null});
+  }
+  async function manageOfficeEms(request,res,url,[,rawId,action,rawCheckpoint]) {
+    const session=await authenticate(request,res);
+    if (!isOfficeAdmin(session.user)) throw new HttpError(403,'Pengaturan staf ini memerlukan Admin Kantor.');
+    const app=officeEmsClient(session);
+    const companyId=app.companyId;
+    const targetId=Number(rawId), checkpointId=rawCheckpoint ? Number(rawCheckpoint) : null;
+    if (url.search || !Number.isSafeInteger(targetId) || checkpointId!==null && !Number.isSafeInteger(checkpointId)) {
+      throw new HttpError(400,'Permintaan pengaturan EMS tidak valid.');
+    }
+    const reading=action==='settings';
+    if (request.method!==(reading?'GET':'PUT')) throw new HttpError(405,'Method not allowed.');
+    let body;
+    if (!reading) {
+      assertOrigin(request);
+      assertCsrf(request,session);
+      body=await readJson(request,1024);
+      if (Object.keys(body).join(',')!=='assigned' || typeof body.assigned!=='boolean') {
+        throw new HttpError(400,'Periksa pos scanner yang dipilih.');
+      }
+    }
+    const directory=await iam(session,'/api/office/staff');
+    if (directory?.company?.id!==companyId || !Array.isArray(directory.users) || !Array.isArray(directory.applications)) {
+      throw new HttpError(502,'IAM belum mengonfirmasi daftar pengguna kantor.');
+    }
+    const member=directory.users.find(row=>row.id===targetId && row.status==='ACTIVE');
+    if (!member || !directory.applications.includes('EMS') ||
+      (member.packageAccess?.mode==='RESTRICTED' && !member.packageAccess.applications?.includes('EMS')) ||
+      (targetId!==session.user.id && (member.officeAdmin===true || member.manageable===false))) {
+      throw new HttpError(403,'Akun ini tidak dapat dikelola melalui pengaturan EMS kantor.');
+    }
+    const accessToken=await officeEmsActorToken(session,app);
+    const nativePath='/api/office-ems/staff/'+targetId+(reading?'':'/'+action);
+    try {
+      const result=await upstream(app.baseUrl,nativePath,{method:request.method,body,token:accessToken});
+      if (!reading) return json(res,200,{saved:true});
+      const {canManageScanner,checkpoints}=result||{};
+      const positive=id=>Number.isSafeInteger(id)&&id>0;
+      if (typeof canManageScanner!=='boolean' || !Array.isArray(checkpoints)
+        || checkpoints.some(row=>!positive(row?.id)||typeof row?.eventName!=='string'
+          || typeof row?.name!=='string'||typeof row?.assigned!=='boolean')) {
+        throw new HttpError(502,'EMS belum mengonfirmasi pengaturan akun.');
+      }
+      return json(res,200,{canManageScanner,checkpoints:checkpoints.map(({id,eventName,name,assigned})=>({id,eventName,name,assigned}))});
+    } catch(error) {
+      if (reading && error.status===404) return json(res,200,{available:false,message:'Pengaturan EMS belum tersedia untuk akun ini.'});
+      if (error.status===409) throw new HttpError(409,'Pengaturan EMS sudah berubah. Muat ulang sebelum menyimpan.');
+      throw error;
+    }
+  }
   async function manageOfficeStaff(request,res,url,target) {
+    const emsTarget=url.pathname.match(officeEmsRoute);
+    if (emsTarget) return manageOfficeEms(request,res,url,emsTarget);
     if (!target) throw new HttpError(404,'Unknown office user-management action.');
     const session=await authenticate(request,res);
-    if (!isOfficeAdmin(session.user)) {
+    if (session.issuer!==routing.modern || !isOfficeAdmin(session.user)) {
       throw new HttpError(403,'Akses ini memerlukan admin kantor yang aktif.');
     }
-    const endpoint=url.pathname;
     const [,rawId,action]=target;
+    return forwardOfficeStaff(request,res,url,session,activeCompany(session.user),rawId,action,true);
+  }
+  async function readOfficeDirectory(session,endpoint,companyId) {
+    const result=await iam(session,endpoint);
+    if (result?.company?.id!==companyId || !Array.isArray(result.users) || !Array.isArray(result.applications)) {
+      throw new HttpError(502,'IAM belum mengonfirmasi daftar pengguna kantor.');
+    }
+    return result.staffCreation===undefined ? result : {...result,staffCreation:validatedStaffCreation(result.staffCreation)};
+  }
+  async function forwardOfficeStaff(request,res,url,session,companyId,rawId,action,allowRestricted) {
+    const endpoint=url.pathname;
     if (url.search || (rawId && !Number.isSafeInteger(Number(rawId)))) {
       throw new HttpError(400,'Permintaan pengguna kantor tidak valid.');
     }
     if (!(rawId ? request.method==='PUT' : ['GET','POST'].includes(request.method))) {
       throw new HttpError(405,'Method not allowed.');
     }
-    const directory=async()=>{
-      const result=await iam(session,endpoint);
-      if (result?.company?.id!==activeCompany(session.user) || !Array.isArray(result.users) ||
-          !Array.isArray(result.applications)) {
-        throw new HttpError(502,'IAM belum mengonfirmasi daftar pengguna kantor.');
-      }
-      return result.staffCreation===undefined ? result : {...result,staffCreation:validatedStaffCreation(result.staffCreation)};
-    };
+    const directory=()=>readOfficeDirectory(session,endpoint,companyId);
     if (request.method==='GET') return json(res,200,await directory());
     assertOrigin(request);
     assertCsrf(request,session);
@@ -245,8 +782,9 @@ function createPortalServer(options={}) {
           throw new HttpError(400,'Aturan akses aplikasi akun tidak valid.');
         }
         packageAccess=readPackageAccess(body.packageAccess);
+        if (!allowRestricted && packageAccess.mode==='RESTRICTED') requireTagtogPermission(session,'EDIT_STAFF_APPS');
         const current=await directory();
-        if (current.supportsPackageAccessOnCreate!==true) {
+        if (current.supportsPackageAccessOnCreate!==true && (allowRestricted || packageAccess.mode==='RESTRICTED')) {
           throw new HttpError(503,'Pengaturan akses saat membuat akun belum tersedia.');
         }
         if (packageAccess.applications.some(app=>!current.applications.includes(app))) {
@@ -254,6 +792,10 @@ function createPortalServer(options={}) {
         }
       }
       const email=normalizeEmail(body.email);
+      if (loginRoutingLookup) await registerStaffLogin({email});
+      else if (await selectIam(email)!==routing.modern) {
+        throw new HttpError(409,'Email baru belum dapat dipakai untuk masuk TAGTOG.');
+      }
       payload={email,fullName:body.fullName.trim(),password:body.password,...(hasPolicy?{packageAccess}:{})};
     } else if (action==='status') {
       if (Object.keys(body).join(',')!=='status' || !['ACTIVE','INACTIVE'].includes(body.status)) {
@@ -276,36 +818,271 @@ function createPortalServer(options={}) {
           JSON.stringify([...result.packageAccess.applications].sort())!==JSON.stringify(payload.packageAccess.applications))) {
         throw new HttpError(502,'IAM belum mengonfirmasi akses staf. Periksa daftar akun sebelum mencoba lagi.');
       }
-      const configuredApps=config.applicationCatalog.some(app=>app.companyId===activeCompany(session.user));
+      const configuredApps=config.applicationCatalog.some(app=>app.companyId===companyId);
       return json(res,201,configuredApps ? {...result,staffSetup:{pending:true,profiles:[]}} : result);
     }
     const targetId=Number(rawId);
     if (result?.id!==targetId || (action==='status'&&result.status!==payload.status)) {
       throw new HttpError(502,'IAM belum mengonfirmasi akun yang diperbarui.');
     }
-    if (action==='status' && payload.status==='INACTIVE') {
-      for (const [id,current] of sessions) if (current.user?.id===targetId) sessions.delete(id);
-    }
+    if (action==='status' && payload.status==='INACTIVE') revokePortalSessions(session.issuer,targetId);
     return json(res,200,result);
   }
-  async function sessionView(session) {
-    const [systems,permissions,available]=await Promise.all([iam(session,'/api/me/systems'),iam(session,'/api/me/permissions'),allowedApplications(session)]);
-    const apps=available.map(app=>({id:app.id,companyId:app.companyId,launchUrl:config.portalOrigin+'/launch/'+app.id}));
-    const enabled=dataSync.available(activeCompany(session.user));
-    return {user:session.user,isAdmin:isAdmin(session.user),officeOwnerOnCreate:officeTools&&isAdmin(session.user),officeStaffCreationSettings:officeTools&&isAdmin(session.user),officeAdmin:officeTools&&isOfficeAdmin(session.user),csrfToken:session.csrfToken,apps,systems:systems||[],permissions:permissions||[],dataSync:{enabled,available:enabled&&['pms','crm','ems'].every(id=>apps.some(app=>app.id===id))}};
+  async function passwordChangeBody(request,url) {
+    if (url.search) throw new HttpError(400,'Invalid request.');
+    const body=await readJson(request,2048);
+    const {currentPassword,newPassword}=body;
+    if (Object.keys(body).length!==2||!Object.hasOwn(body,'currentPassword')||!Object.hasOwn(body,'newPassword')
+      ||typeof currentPassword!=='string'||!currentPassword.trim()||Buffer.byteLength(currentPassword)>72
+      ||typeof newPassword!=='string'||!newPassword.trim()||newPassword.length<12||Buffer.byteLength(newPassword)>72) {
+      throw new HttpError(400,'Masukkan password saat ini dan password baru dengan minimal 12 karakter dan maksimal 72 byte.');
+    }
+    if (currentPassword===newPassword) throw new HttpError(400,'Gunakan password baru yang berbeda.');
+    return body;
+  }
+  async function updateIamPassword(request,session,endpoint,body) {
+    const attempt=passwordChangeThrottle.start(loginSource(request,config.loginTrustLocalProxy));
+    let rejected=false;
+    try {
+      attempt.identify(JSON.stringify([session.issuer,session.user.id]));
+      await upstream(session.issuer,endpoint,{method:'POST',token:session.accessToken,body});
+    } catch(error) {
+      rejected=error instanceof HttpError&&error.code==='CURRENT_PASSWORD_INVALID';
+      throw error;
+    } finally { attempt.finish(rejected); }
+  }
+  function revokePortalSessions(issuer,userId) {
+    for (const [id,item] of sessions) {
+      if (item.issuer===issuer&&item.user.id===userId) {
+        item.signingOut=true;
+        sessions.delete(id);
+      }
+    }
+  }
+  async function changeOwnPassword(request,res,url) {
+    if (request.method!=='POST') throw new HttpError(405,'Method not allowed.');
+    const session=await authenticate(request,res,{allowPasswordSetup:true});
+    if (!canChangePassword(session)) throw new HttpError(403,'Gunakan pengaturan password di layanan asal akun ini.');
+    assertOrigin(request);
+    assertCsrf(request,session);
+    const body=await passwordChangeBody(request,url);
+    await updateIamPassword(request,session,'/api/me/password',body);
+    revokePortalSessions(session.issuer,session.user.id);
+    clearCookie(res);
+    return json(res,200,{passwordChanged:true});
+  }
+  async function managesUserPassword(session,target) {
+    const email=normalizeEmail(target.email);
+    if (!email) return false;
+    if (await selectIam(email)===routing.modern) return true;
+    if (loginRoutingLookup&&target.portalLoginRegistered===true) {
+      const route=await resolveLoginIssuer(email,false);
+      return route.issuer===routing.modern&&route.subject===target.id;
+    }
+    if (activeCompany(target)!==config.companyId) return false;
+    if (await selectIam(email,true)===routing.modern) return true;
+    if (!pmsStaffOnboarding||target.status!=='ACTIVE') return false;
+    // PMS-onboarded accounts can sign in without appearing in the login rosters.
+    const access=await accountAppAccess.handle(`/users/${target.id}/applications`,'GET',session);
+    return access.company?.id===config.companyId&&access.apps.some(app=>app.code==='PMS'&&app.effective);
+  }
+  async function finishStaffSetup(session,account) {
+    if (staffProvisioning && activeCompany(account)) {
+      try {
+        return {...account, staffSetup:await staffProvisioning.run(session,account.company.id,account.id)};
+      } catch {
+        // IAM already committed the account. An administrator can resume setup by its immutable ID.
+        return {...account, staffSetup:{pending:true,profiles:[]}};
+      }
+    }
+    if (!pmsStaffOnboarding || activeCompany(account)!==config.companyId
+        || (account.packageAccess.mode==='RESTRICTED'&&!account.packageAccess.applications.includes('PMS'))) return account;
+    try {
+      const plan=await iam(session,'/api/companies/'+config.companyId+'/package');
+      if (plan?.active===true&&plan.applications?.includes('PMS')) {
+        await pmsStaffOnboarding.resume(session,account.id,{});
+      }
+      return account;
+    } catch {
+      return {...account,pmsSetupPending:true};
+    }
+  }
+  async function changeUserPassword(request,res,url,session,targetId) {
+    if (request.method!=='POST') throw new HttpError(405,'Method not allowed.');
+    if (!canChangePassword(session)) throw new HttpError(403,'Administrator TAGTOG diperlukan untuk mengubah password pengguna.');
+    if (!Number.isSafeInteger(targetId)) throw new HttpError(400,'Pilih satu akun TAGTOG yang valid.');
+    if (targetId===session.user.id) throw new HttpError(403,'Gunakan menu profil untuk mengubah password sendiri.');
+    const body=await passwordChangeBody(request,url);
+    const endpoint='/api/users/'+targetId;
+    const target=await iam(session,endpoint);
+    if (target?.id!==targetId) throw new HttpError(404,'Akun TAGTOG tidak ditemukan.');
+    if (target.platformAdmin===true||roleCodes(target).some(role=>role==='SUPER_ADMIN'||role==='TAGTOG_ADMIN')) {
+      throw new HttpError(403,'Gunakan pengaturan Admin TAGTOG untuk akun administrator internal.');
+    }
+    if (!await managesUserPassword(session,target)) {
+      throw new HttpError(409,'Password akun ini dikelola di layanan asalnya.');
+    }
+    await updateIamPassword(request,session,endpoint+'/password',body);
+    revokePortalSessions(session.issuer,targetId);
+    return json(res,200,{passwordChanged:true});
+  }
+  async function changeOfficeStaffPassword(request,res,url,targetId) {
+    const session=await authenticate(request,res);
+    if (!canChangeOfficeStaffPassword(session) || targetId===session.user.id) {
+      throw new HttpError(403,'Akses ini memerlukan admin kantor yang aktif.');
+    }
+    if (request.method!=='PUT') throw new HttpError(405,'Method not allowed.');
+    if (url.search || !positiveId(targetId)) throw new HttpError(400,'Pilih satu staf kantor.');
+    assertOrigin(request);
+    assertCsrf(request,session);
+    const body=await readJson(request,512);
+    const {newPassword}=body;
+    if (Object.keys(body).join()!=='newPassword' || typeof newPassword!=='string' ||
+        !newPassword.trim() || newPassword.length<12 || Buffer.byteLength(newPassword)>72) {
+      throw new HttpError(400,'Gunakan minimal 12 karakter dan maksimal 72 byte.');
+    }
+    await assertStaffPasswordTarget(session,'/api/office/staff',activeCompany(session.user),targetId);
+    await iam(session,url.pathname,{method:'PUT',body:{newPassword}});
+    revokePortalSessions(session.issuer,targetId);
+    return json(res,200,{passwordChanged:true});
+  }
+  async function assertStaffPasswordTarget(session,endpoint,companyId,targetId) {
+    const directory=await readOfficeDirectory(session,endpoint,companyId);
+    const target=directory.users.find(user=>user.id===targetId && user.status==='ACTIVE' && user.officeAdmin===false);
+    if (!target) throw new HttpError(404,'Pilih staf aktif di kantor ini.');
+    const email=normalizeEmail(target.email);
+    const login=validLookupEmail(email) ? await resolveLoginIssuer(email,false) : null;
+    if (login?.issuer!==routing.modern || (login.subject!==undefined && login.subject!==targetId)) {
+      throw new HttpError(409,'Password akun ini dikelola di layanan asalnya.');
+    }
+  }
+  async function managePlatformAdmins(request,res,url,session,route) {
+    if (session.issuer!==routing.modern || typeof session.user.passwordChangeRequired!=='boolean') {
+      throw new HttpError(404,'Pengaturan Admin TAGTOG belum tersedia.');
+    }
+    const [,rawId,passwordAction]=route;
+    const adminId=Number(rawId);
+    const endpoint='/api/platform-admins'+(rawId?'/'+rawId:'')+(passwordAction||'');
+    if (url.search || (rawId&&!positiveId(adminId))) throw new HttpError(400,'Pilih akun Admin TAGTOG yang valid.');
+    if (passwordAction) {
+      if (request.method!=='POST') throw new HttpError(405,'Method not allowed.');
+      if (adminId===session.user.id) throw new HttpError(403,'Gunakan profil untuk mengubah password sendiri.');
+      await updateIamPassword(request,session,endpoint,await passwordChangeBody(request,url));
+      revokePortalSessions(session.issuer,adminId);
+      return json(res,200,{passwordChanged:true});
+    }
+    if (!rawId && request.method==='GET') return json(res,200,await iam(session,endpoint));
+    if (rawId ? request.method!=='PUT' : request.method!=='POST') throw new HttpError(405,'Method not allowed.');
+    const body=await readJson(request,8192);
+    const {companyIds,permissions,...settings}=body;
+    const selected=permissions===undefined ? undefined : explicitTagtogPermissions(permissions);
+    if (selected===null) throw new HttpError(400,'Pilih izin Admin TAGTOG yang valid.');
+    if (!validCompanyScope(companyIds)) throw new HttpError(400,'Pilih cakupan kantor yang valid.');
+    if (!rawId) {
+      const {level,password}=body;
+      const email=normalizeEmail(body.email);
+      const fullName=typeof body.fullName==='string' ? body.fullName.trim() : '';
+      if (Object.keys(settings).sort().join()!=='email,fullName,level,password' ||
+          !['TAGTOG_ADMIN','SUPER_ADMIN'].includes(level) ||
+          (level==='TAGTOG_ADMIN' ? !companyIds.length : companyIds.length!==0 || selected?.length>0) ||
+          !validLookupEmail(email) || !fullName || fullName.length>160 ||
+          typeof password!=='string' || !password.trim() || password.length<12 || Buffer.byteLength(password)>72) {
+        throw new HttpError(400,'Periksa nama, email, level, cakupan kantor, dan password sementara.');
+      }
+      let payload={email,fullName,password,level,companyIds,...(selected!==undefined&&{permissions:selected})};
+      if (loginRoutingLookup) payload=await registerStaffLogin(payload);
+      else if (await selectIam(email)!==routing.modern) throw new HttpError(409,'Email admin belum dapat dipakai untuk masuk TAGTOG.');
+      return json(res,201,await iam(session,endpoint,{method:'POST',body:payload}));
+    }
+    if (Object.keys(settings).sort().join()!=='expectedVersion,status' || !companyIds.length ||
+        !positiveId(body.expectedVersion) || !['ACTIVE','INACTIVE'].includes(body.status)) {
+      throw new HttpError(400,'Periksa cakupan kantor dan status admin.');
+    }
+    const updated=await iam(session,endpoint,{method:'PUT',body:{
+      ...settings,companyIds,...(selected!==undefined&&{permissions:selected}),
+    }});
+    if (updated?.id!==adminId || updated?.status!==body.status) throw new HttpError(502,'IAM belum mengonfirmasi perubahan admin.');
+    if (body.status==='INACTIVE') revokePortalSessions(session.issuer,adminId);
+    return json(res,200,updated);
+  }
+  async function manageDelegatedStaff(request,res,url,session,route) {
+    const [,rawCompanyId,rawId,action]=route;
+    const companyId=Number(rawCompanyId);
+    const targetId=Number(rawId);
+    if (!positiveId(companyId) || (rawId&&!positiveId(targetId))) throw new HttpError(400,'Pilih satu kantor dan akun yang valid.');
+    const method=action ? (action==='password'?'POST':'PUT') : null;
+    if (method ? request.method!==method : !['GET','POST'].includes(request.method)) {
+      throw new HttpError(405,'Method not allowed.');
+    }
+    const permission=tagtogStaffPermissions[action || (request.method==='GET'?'list':'create')];
+    requireTagtogPermission(session,permission);
+    if (action==='password') {
+      assertOrigin(request);
+      assertCsrf(request,session);
+      const body=await passwordChangeBody(request,url);
+      const directory='/api/tagtog-admin/companies/'+companyId+'/staff';
+      await assertStaffPasswordTarget(session,directory,companyId,targetId);
+      await updateIamPassword(request,session,url.pathname,body);
+      revokePortalSessions(session.issuer,targetId);
+      return json(res,200,{passwordChanged:true});
+    }
+    return forwardOfficeStaff(request,res,url,session,companyId,rawId,action,tagtogPermissions(session.user).includes('EDIT_STAFF_APPS'));
+  }
+  async function manageDelegatedCompanies(request,res,url) {
+    const session=await authenticate(request,res);
+    if (session.issuer!==routing.modern || !isTagtogAdmin(session.user)) {
+      throw new HttpError(403,'Akses ini memerlukan Admin TAGTOG.');
+    }
+    const endpoint=url.pathname;
+    if (url.search) throw new HttpError(400,'Pilih satu kantor.');
+    if (endpoint==='/api/tagtog-admin/companies') {
+      if (request.method!=='GET') throw new HttpError(405,'Method not allowed.');
+      const companies=await iam(session,endpoint);
+      if (!Array.isArray(companies)) throw new HttpError(502,'Daftar kantor belum bisa dimuat.');
+      const canViewPackage=tagtogPermissions(session.user).includes('VIEW_PACKAGE');
+      return json(res,200,canViewPackage?companies:companies.map(company=>({...company,package:null})));
+    }
+    const staffRoute=endpoint.match(tagtogAdminStaffRoute);
+    if (staffRoute) return manageDelegatedStaff(request,res,url,session,staffRoute);
+    const route=endpoint.match(tagtogAdminPackageRoute);
+    if (!route) throw new HttpError(404,'Pengaturan kantor tidak ditemukan.');
+    const companyId=Number(route[1]);
+    if (!positiveId(companyId)) throw new HttpError(400,'Pilih satu kantor.');
+    if (request.method!=='GET') {assertOrigin(request);assertCsrf(request,session);}
+    if (route[2]==='ems-staff-setup') {
+      if (!packageEmsSetup) throw new HttpError(404,'Penyiapan EMS belum tersedia.');
+      if (!['GET','POST'].includes(request.method)) throw new HttpError(405,'Method not allowed.');
+      requireTagtogPermission(session,request.method==='GET'?'VIEW_PACKAGE':'EDIT_PACKAGE');
+      const policy=await iam(session,'/api/tagtog-admin/companies/'+companyId+'/package');
+      if (request.method==='GET') return json(res,200,activeEms(policy)?packageEmsSetup.status(companyId,policy):null);
+      if (Object.keys(await readJson(request,256)).length) throw new HttpError(400,'Permintaan penyiapan EMS tidak valid.');
+      if (!activeEms(policy)) throw new HttpError(409,'Aktifkan EMS di paket company dahulu.');
+      return json(res,200,packageEmsSetup.update(session,companyId,policy,true));
+    }
+    if (!['GET','PUT'].includes(request.method)) throw new HttpError(405,'Method not allowed.');
+    requireTagtogPermission(session,request.method==='GET'?'VIEW_PACKAGE':'EDIT_PACKAGE');
+    const body=request.method==='PUT'?await readJson(request):undefined;
+    const saved=await iam(session,endpoint,{method:request.method,body});
+    const setup=packageEmsSetup && saved && (request.method==='PUT'
+      ? packageEmsSetup.update(session,companyId,saved) : activeEms(saved)&&packageEmsSetup.status(companyId,saved));
+    return json(res,200,setup?{...saved,emsStaffSetup:setup}:saved);
   }
   async function assertDataSyncAccess(session){
     if(serviceAuth.isServiceSession(session))return serviceAuth.assertAccess(session);
     if(!session||sessions.get(session.id)!==session||session.signingOut||session.expiresAt<=Date.now())throw new SyncError(401,'Masuk kembali ke TAGTOG untuk menjalankan integrasi.');
-    session.user=await iam(session,'/api/me');const companyId=activeCompany(session.user);
+    if(legacySession(session))throw new SyncError(403,'Integrasi memerlukan akun anggota company yang aktif.');
+    session.user=await identity(session);const companyId=activeCompany(session.user);
     if(companyId===null||session.user.status!=='ACTIVE'||isAdmin(session.user))throw new SyncError(403,'Integrasi memerlukan akun anggota company yang aktif.');
     const available=await allowedApplications(session);
     if(!['pms','crm','ems'].every(id=>available.some(app=>app.id===id)))throw new SyncError(403,'Paket dan hak akun harus mengizinkan PMS, EMS, serta CRM untuk menjalankan penghubung data.');
     if(sessions.get(session.id)!==session||session.signingOut)throw new SyncError(401,'Sesi TAGTOG sudah berakhir.');
     return companyId;
   }
-  async function allowedApplications(session) {
-    const available=await iam(session,'/api/me/applications');
+  async function allowedApplications(session,initialTimeoutMs) {
+    if(!hasWorkspaceApplications||legacySession(session))return [];
+    const available=initialTimeoutMs===undefined
+      ?await iam(session,'/api/me/applications')
+      :await upstream(session.issuer,'/api/me/applications',{token:session.accessToken,timeoutMs:initialTimeoutMs});
     if(!Array.isArray(available))throw new HttpError(502,'The application directory returned an invalid response.');
     const companyId=activeCompany(session.user);
     if(companyId===null)return [];
@@ -321,12 +1098,55 @@ function createPortalServer(options={}) {
     if(typeof config.ensureInstance!=='function')return;
     try{await config.ensureInstance(companyId,app,backendOnly);}catch{throw new HttpError(503,'Workspace kantor sedang tidak tersedia. Coba lagi sebentar.');}
   }
-  const publicFiles=new Set(['login.js','logout.js','auth.css','styles.css','app.js','config.js','admin.js','admin.css','integration.js','integration.css','classification-ui.js','sync-alerts-ui.js','ai-quota.js','ai-quota.css','theme.css','portal-shell.js','office.css','office.js','assets/inter-variable.woff2','assets/dm-sans-latin-600.woff2','assets/dm-sans-latin-700.woff2','assets/Inter-LICENSE.txt','assets/DM-Sans-LICENSE.txt']);
+  const publicFiles=new Set(['login.js','logout.js','set-password.js','auth.css','styles.css','app.js','config.js','admin.js','admin.css','office.js','office.css','integration.js','integration.css','classification-ui.js','sync-alerts-ui.js','ai-quota.js','ai-quota.css','theme.css','portal-shell.js','profile-password.js','account-menu.js','assets/inter-variable.woff2','assets/dm-sans-latin-600.woff2','assets/dm-sans-latin-700.woff2','assets/Inter-LICENSE.txt','assets/DM-Sans-LICENSE.txt']);
   const contentTypes={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.ico':'image/x-icon','.woff2':'font/woff2','.txt':'text/plain; charset=utf-8'};
-  async function serve(res,relative) {
+  async function serveEmsManagement(request,res,url) {
+    const unified=config.officeEmsUnifiedNavigation===true && !config.officeEmsManagementDist;
+    if ((!unified&&!config.officeEmsManagementDist) || request.method!=='GET') throw new HttpError(404,'Not found.');
+    const route=url.pathname.slice('/office/ems'.length);
+    const page=/^(?:\/|\/admin\/(?:users|registry|roles(?:\/[1-9]\d*\/access)?))?$/.test(route);
+    const asset=!unified&&(route==='/ems-mark.svg'||/^\/assets\/[A-Za-z0-9_-]+\.(?:js|css|svg|png|woff2)$/.test(route));
+    if (!page && !asset) throw new HttpError(404,'Not found.');
+    if (page) {
+      const session=await authenticate(request,res,{optional:true});
+      if (!session) return redirect(res,'/login?returnTo='+encodeURIComponent(url.pathname+url.search));
+      const app=await visibleOfficeEmsClient(session,await allowedApplications(session));
+      if (!app) return redirect(res,'/');
+      if (unified) {
+        await ensureInstance(app.companyId,'ems');
+        let returnTo=route.startsWith('/admin/')?route:'/admin/roles';
+        const staff=url.searchParams.get('staff');
+        if (route==='/admin/users' && url.searchParams.size===1 && /^[1-9]\d{0,15}$/.test(staff||'') && Number.isSafeInteger(Number(staff))) {
+          returnTo+='?staff='+staff;
+        }
+        const start=new URL('/api/tagtog/start',app.frontendUrl);
+        start.searchParams.set('returnTo',returnTo);
+        return redirect(res,start.href);
+      }
+      res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data:; font-src 'self' https://fonts.gstatic.com; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    }
+    const file=page?'index.html':route.slice(1);
+    let content;
+    try { content=await fs.readFile(path.join(config.officeEmsManagementDist,file)); }
+    catch { throw new HttpError(404,'Not found.'); }
+    res.writeHead(200,{'Content-Type':contentTypes[path.extname(file)],'Cache-Control':'no-store'});
+    return res.end(content);
+  }
+  async function serve(res,relative,{pmsLogin=false}={}) {
     const absolute=path.resolve(config.root,relative);
     if (!absolute.startsWith(path.resolve(config.root)+path.sep)) throw new HttpError(404,'Not found.');
     let content;try {content=await fs.readFile(absolute);} catch {throw new HttpError(404,'Not found.');}
+    if(relative==='login.html'&&routing.pmsStaffEnabled){
+      const activateLink=activateAccount?'<a href="/activate" lang="id">Aktifkan akun</a>':'';
+      const switchLink=pmsLogin
+        ?'<a href="/login" data-workspace-switch lang="id">Kembali ke login TAGTOG</a>'
+        :'<a href="/login?workspace=pms" data-workspace-switch lang="id">Masuk ke PMS</a>';
+      const links=[switchLink,activateLink].filter(Boolean).join(' <span aria-hidden="true">·</span> ');
+      content=content.toString('utf8').replace('<!-- workspace sign-in -->','<p class="auth-help">'+links+'</p>');
+      if(pmsLogin)content=content
+        .replace('<h1 id="signin-title">Welcome back.</h1>','<h1 id="signin-title" lang="id">Masuk ke PMS</h1>')
+        .replace('<p>Sign in with your work account.</p>','<p lang="id">Gunakan email kerja dan password TAGTOG.</p>');
+    }
     res.writeHead(200,{'Content-Type':contentTypes[path.extname(absolute)]||'application/octet-stream','Cache-Control':'no-store'});res.end(content);
   }
   const server=http.createServer(async(request,res)=>{
@@ -334,25 +1154,66 @@ function createPortalServer(options={}) {
     try {
       if (request.headers.host!==new URL(config.portalOrigin).host) throw new HttpError(400,'Open the configured local TAGTOG address.');
       const url=new URL(request.url,config.portalOrigin); const pathname=url.pathname;
+      if (pathname==='/office/ems' || pathname.startsWith('/office/ems/')) return await serveEmsManagement(request,res,url);
       if (pathname==='/api/health' && request.method==='GET') return json(res,200,{service:'tagtog-portal',status:'up'});
+      if(pathname==='/api/activate'){
+        if(!activateAccount)throw new HttpError(404,'Not found.');
+        if(request.method!=='POST')throw new HttpError(405,'Method not allowed.');
+        assertOrigin(request);
+        if(url.search)throw new HttpError(400,'Masukkan kode di formulir aktivasi.');
+        return json(res,200,await activateAccount(await readJson(request,2048)));
+      }
       if (pathname==='/api/auth/login' && request.method==='POST') {
         assertOrigin(request);
-        const ip=request.socket.remoteAddress||'local';const attempts=loginAttempts.get(ip)||{start:Date.now(),count:0};if(Date.now()-attempts.start>60000){attempts.start=Date.now();attempts.count=0;}attempts.count++;loginAttempts.set(ip,attempts);if(attempts.count>30)throw new HttpError(429,'Too many sign-in attempts. Wait one minute.');
-        const body=await readJson(request);
-        const previous=cookieValue(request);
-        if(sessions.has(previous))throw new HttpError(409,'Sign out of all workspaces before switching accounts.');
-        if(typeof body.email!=='string'||typeof body.password!=='string'||!body.email.trim()||body.email.length>320||body.password.length<1||body.password.length>2048)throw new HttpError(400,'Enter your email and password.');
-        const result=await upstream(config.iamBaseUrl,'/api/auth/login',{method:'POST',body:{email:body.email.trim(),password:body.password}});
-        if(!result?.accessToken||!result.refreshToken||!Number.isFinite(result.expiresIn))throw new HttpError(502,'The sign-in service returned an invalid session.');
-        const id=randomId();const session={id,accessToken:result.accessToken,refreshToken:result.refreshToken,accessExpiresAt:Date.now()+result.expiresIn*1000,expiresAt:Date.now()+config.sessionTtlMs,csrfToken:randomId(),user:null};
-        session.user=await iam(session,'/api/me');if(session.user.status!=='ACTIVE')throw new HttpError(403,'Your account is not active.');
-        if(sessions.size>=1000)throw new HttpError(503,'The portal is busy. Try again shortly.');
-        sessions.set(id,session);setCookie(res,id);return json(res,200,{user:session.user,returnTo:safeReturnTo(body.returnTo)});
+        const attempt=loginThrottle.start(loginSource(request,config.loginTrustLocalProxy));
+        let rejected=false;
+        try {
+          const body=await readJson(request);
+          const previous=cookieValue(request);
+          if(sessions.has(previous))throw new HttpError(409,'Sign out of all workspaces before switching accounts.');
+          if(typeof body.email!=='string'||typeof body.password!=='string'||!body.email.trim()||body.email.length>320||body.password.length<1||body.password.length>2048)throw new HttpError(400,'Enter your email and password.');
+          const email=normalizeEmail(body.email);
+          const pmsStaff=Object.hasOwn(body,'workspace');
+          if(pmsStaff&&body.workspace!=='pms')throw new HttpError(401,'Your sign-in details or session are not valid.');
+          const selected=await resolveLoginIssuer(email,pmsStaff);
+          const requiresPmsGrant=pmsStaff&&!selected.issuer&&!!pmsStaffOnboarding;
+          const issuer=requiresPmsGrant?routing.modern:selected.issuer;
+          if(!issuer)throw new HttpError(401,'Your sign-in details or session are not valid.');
+          attempt.identify(JSON.stringify([issuer,email]));
+          const timeoutMs=routing.enabled&&issuer===routing.modern?config.loginModernTimeoutMs:undefined;
+          const deadline=timeoutMs===undefined?undefined:performance.now()+timeoutMs+defaultIamTimeoutMs;
+          const result=await upstream(issuer,'/api/auth/login',{method:'POST',body:{email:body.email.trim(),password:body.password},timeoutMs});
+          if(!result?.accessToken||!result.refreshToken||!Number.isFinite(result.expiresIn))throw new HttpError(502,'The sign-in service returned an invalid session.');
+          const id=randomId();const session={id,issuer,pmsStaff,email,accessToken:result.accessToken,refreshToken:result.refreshToken,accessExpiresAt:Date.now()+result.expiresIn*1000,expiresAt:Date.now()+config.sessionTtlMs,csrfToken:randomId(),user:null};
+          const initialTimeoutMs=deadline===undefined?undefined:Math.max(1,Math.min(maxModernInitialIdentityTimeoutMs,Math.floor(deadline-performance.now())));
+          session.user=await identity(session,initialTimeoutMs);
+          if (selected.subject!==undefined&&session.user?.id!==selected.subject) throw new HttpError(403,'Your sign-in details or session are not valid.');
+          if(session.user?.status!=='ACTIVE')throw new HttpError(403,'Your account is not active.');
+          if(requiresPmsGrant){
+            const appTimeoutMs=deadline===undefined?defaultIamTimeoutMs:Math.max(1,Math.min(defaultIamTimeoutMs,Math.floor(deadline-performance.now())));
+            const applications=await allowedApplications(session,appTimeoutMs);
+            if(!applications.some(app=>app.id==='pms'))throw new HttpError(401,'Your sign-in details or session are not valid.');
+          }
+          if(sessions.size>=1000)throw new HttpError(503,'The portal is busy. Try again shortly.');
+          sessions.set(id,session);setCookie(res,id);return json(res,200,{user:session.user,returnTo:pageAfterLogin(body.returnTo,session.user)});
+        } catch(error) {
+          rejected=error instanceof HttpError&&[400,401,403,404,413,415,422].includes(error.status);
+          throw error;
+        } finally {
+          attempt.finish(rejected);
+        }
       }
       if(pathname.startsWith('/api/internal/ai/'))return json(res,200,await aiHttp.internal(request,pathname));
-      if (pathname==='/api/session' && request.method==='GET') {const session=await authenticate(request,res);return json(res,200,await sessionView(session));}
+      if (pathname==='/api/session' && request.method==='GET') {const session=await authenticate(request,res,{allowPasswordSetup:true});return json(res,200,await sessionView(session));}
+      if (pathname==='/api/me/password') return await changeOwnPassword(request,res,url);
+      if (pathname.startsWith('/api/tagtog-admin/')) return await manageDelegatedCompanies(request,res,url);
+      const officePassword=pathname.match(officeStaffPasswordRoute);
+      if (officePassword) return await changeOfficeStaffPassword(request,res,url,Number(officePassword[1]));
+      if (pathname.startsWith(officeEmsManagementPrefix+'/')) return await manageOfficeEmsManagement(request,res);
+      if (pathname.startsWith('/api/office/')) return await manageOfficeStaff(request,res,url,pathname.match(officeStaffRoute));
       if(pathname.startsWith('/api/data-sync/')){
         const session=await authenticate(request,res);
+        if(legacySession(session))throw new HttpError(403,'Integrasi memerlukan akun anggota company yang aktif.');
         const route=pathname.slice('/api/data-sync'.length);
         if(!['GET','POST'].includes(request.method))throw new HttpError(405,'Method not allowed.');
         if(request.method==='POST'){assertOrigin(request);assertCsrf(request,session);}
@@ -376,13 +1237,18 @@ function createPortalServer(options={}) {
         const job=route.match(/^\/jobs\/([0-9a-f-]+)$/i);if(job&&request.method==='GET')return json(res,200,await dataSync.job(session,job[1]));
         throw new HttpError(404,'Unknown integration action.');
       }
-      if(request.method==='GET'&&/^\/launch\/(pms|crm|ems)$/.test(pathname)){
-        const session=await authenticate(request,res),companyId=activeCompany(session.user),appId=pathname.split('/')[2];
+      if(request.method==='GET'&&/^\/launch\/(pms|crm|ems|ems-scanner)$/.test(pathname)){
+        const session=await authenticate(request,res),companyId=activeCompany(session.user);
+        const scanner=pathname==='/launch/ems-scanner';
+        const appId=scanner?'ems':pathname.split('/')[2];
         const app=(await allowedApplications(session)).find(app=>app.id===appId);
         if(companyId===null||!app)throw new HttpError(403,'Akun ini belum memiliki akses ke aplikasi kantor tersebut.');
         await ensureInstance(companyId,appId);
         const current=await authenticate(request,res);
-        if(current!==session||activeCompany(current.user)!==companyId||!(await allowedApplications(current)).some(row=>row.clientId===app.clientId))throw new HttpError(403,'Company atau hak akses akun berubah. Buka kembali portal.');
+        const available=await allowedApplications(current);
+        if(current!==session||activeCompany(current.user)!==companyId||!available.some(row=>row.clientId===app.clientId))throw new HttpError(403,'Company atau hak akses akun berubah. Buka kembali portal.');
+        if (appId==='ems' && await hasScannerOnlyScope(current,app)) return redirect(res,app.scannerOrigin+'/');
+        if (scanner) throw new HttpError(403,'Akun ini tidak memiliki akses khusus Scanner EMS.');
         return redirect(res,app.frontendUrl+'/api/tagtog/start');
       }
       if (pathname==='/api/auth/logout' && request.method==='POST') {
@@ -390,12 +1256,18 @@ function createPortalServer(options={}) {
         if(!session){clearCookie(res);return json(res,200,{signedOut:true});}
         assertCsrf(request,session);
         const subject=String(session.user.id);
-        const closing=[...sessions.entries()].filter(([,item])=>String(item.user.id)===subject);
+        const closing=[...sessions.entries()].filter(([,item])=>item.issuer===session.issuer&&String(item.user.id)===subject);
+        const closeApplications=hasWorkspaceApplications&&!legacySession(session)&&session.user.passwordChangeRequired!==true;
         for(const [,item] of closing)item.signingOut=true;
         try {
-          await iam(session,'/api/sso/logout',{method:'POST',body:{}});
-          await upstream(config.iamBaseUrl,'/api/auth/logout',{method:'POST',body:{refreshToken:session.refreshToken}});
-        }catch{throw new HttpError(503,'Signed out of TAGTOG. Application sign-out could not be confirmed; contact your administrator.');}
+          if(closeApplications)await iam(session,'/api/sso/logout',{method:'POST',body:{}});
+          await upstream(session.issuer,'/api/auth/logout',{method:'POST',body:{refreshToken:session.refreshToken}});
+        }catch{
+          const message=closeApplications
+            ?'Signed out of TAGTOG. Application sign-out could not be confirmed; contact your administrator.'
+            :'Signed out of TAGTOG. IAM sign-out could not be confirmed; contact your administrator.';
+          throw new HttpError(503,message);
+        }
         finally{for(const [id] of closing)sessions.delete(id);clearCookie(res);}
         return json(res,200,{signedOut:true});
       }
@@ -410,21 +1282,23 @@ function createPortalServer(options={}) {
         if(typeof authorization?.code!=='string')throw new HttpError(502,'Unable to open the application. Please try again.');
         const target=new URL(sso.redirectUri);target.searchParams.set('code',authorization.code);target.searchParams.set('state',sso.state);return redirect(res,target.href);
       }
-      if(pathname.startsWith('/api/office/')) {
-        if(!officeTools)throw new HttpError(404,'Not found.');
-        return await manageOfficeStaff(request,res,url,pathname.match(officeStaffRoute));
-      }
       if(pathname.startsWith('/api/admin/')) {
         const session=await authenticate(request,res,{admin:true});
         if(!['GET','POST','PUT','PATCH','DELETE'].includes(request.method))throw new HttpError(405,'Method not allowed.');
         if(request.method!=='GET'){assertOrigin(request);assertCsrf(request,session);}
         const route=pathname.slice('/api/admin'.length);
+        const platformAdmin=route.match(platformAdminRoute);
+        if (platformAdmin) return await managePlatformAdmins(request,res,url,session,platformAdmin);
         if (route==='/companies/with-owner') {
-          if (!officeTools) throw new HttpError(404,'Pembuatan kantor dengan owner belum tersedia.');
+          if (!officeOwnerOnCreate(session)) throw new HttpError(404,'Pembuatan kantor dengan owner belum tersedia.');
           if (request.method!=='POST') throw new HttpError(405,'Method not allowed.');
           if (url.search) throw new HttpError(400,'Isi data kantor dan akun owner pertama.');
           const body=readCompanyWithOwner(await readJson(request,4096));
           const {email}=body.owner;
+          if (loginRoutingLookup) await registerStaffLogin({email});
+          else if (await selectIam(email)!==routing.modern) {
+            throw new HttpError(409,'Email owner belum dapat dipakai untuk masuk TAGTOG.');
+          }
           const result=await iam(session,'/api'+route,{method:request.method,body});
           const {company,owner}=result||{};
           if (!Number.isSafeInteger(company?.id)||company.id<1||company.code!==body.company.code||
@@ -440,9 +1314,24 @@ function createPortalServer(options={}) {
               company:{id:company.id},portalLoginRegistered:true},
           });
         }
+        const firstAdminRoute=route.match(/^\/companies\/([1-9]\d*)\/first-super-admin$/);
+        if (firstAdminRoute) return await firstEmsAdmin(request,res,url,session,Number(firstAdminRoute[1]));
+        const readinessRoute=route.match(/^\/companies\/([1-9]\d*)\/readiness$/);
+        if (readinessRoute) {
+          if (session.issuer!==routing.modern) throw new HttpError(404,'Kesiapan kantor belum tersedia.');
+          if (request.method!=='GET') throw new HttpError(405,'Method not allowed.');
+          const companyId=Number(readinessRoute[1]);
+          if (url.search || !Number.isSafeInteger(companyId)) throw new HttpError(400,'Pilih satu kantor.');
+          const result=await readCompanyReadiness({
+            companyId,catalog:config.applicationCatalog,validateSlots:validatedStaffCreation,
+            get:(endpoint,timeoutMs)=>iam(session,endpoint,{timeoutMs}),
+            fail:(status,message)=>new HttpError(status,message),
+          });
+          return json(res,200,result);
+        }
         const creationRoute=route.match(/^\/companies\/([1-9]\d*)\/staff-creation$/);
         if (creationRoute) {
-          if (!officeTools) throw new HttpError(404,'Pengaturan batas akun belum tersedia.');
+          if (session.issuer!==routing.modern) throw new HttpError(404,'Pengaturan batas akun belum tersedia.');
           if (url.search || !Number.isSafeInteger(Number(creationRoute[1]))) throw new HttpError(400,'Pilih satu kantor.');
           if (!['GET','PUT'].includes(request.method)) throw new HttpError(405,'Method not allowed.');
           const body=request.method==='PUT'?await readJson(request,256):undefined;
@@ -454,9 +1343,9 @@ function createPortalServer(options={}) {
           if (body && result.limit!==body.limit) throw new HttpError(502,'IAM belum mengonfirmasi batas akun kantor.');
           return json(res,200,result);
         }
-        const officeGrant=route.match(/^\/office-admins\/([1-9]\d*)$/);
+        const officeGrant=route.match(officeAdminGrantRoute);
         if (officeGrant) {
-          if (!officeTools) throw new HttpError(404,'Pengaturan admin kantor belum tersedia.');
+          if (!officeStaffEnabled(session)) throw new HttpError(404,'Pengaturan admin kantor belum tersedia.');
           if (!['GET','PUT'].includes(request.method)) throw new HttpError(405,'Method not allowed.');
           if (url.search || !Number.isSafeInteger(Number(officeGrant[1]))) {
             throw new HttpError(400,'Pilih satu akun pengguna yang valid.');
@@ -472,23 +1361,161 @@ function createPortalServer(options={}) {
           }
           return json(res,200,{enabled:result.enabled});
         }
+        const setup = route.match(/^\/companies\/([1-9]\d*)\/users\/([1-9]\d*)\/staff-profiles$/);
+        if (setup && staffProvisioning && !legacySession(session)) {
+          if (request.method !== 'POST' || url.search) throw new HttpError(405,'Gunakan tindakan Siapkan aplikasi.');
+          const companyId=Number(setup[1]), userId=Number(setup[2]);
+          const body=await readJson(request,2048);
+          const onlyApplication=Object.keys(body).length===1 && Object.hasOwn(body,'application');
+          const result=onlyApplication
+            ?await staffProvisioning.run(session,companyId,userId,{},body.application)
+            :await staffProvisioning.run(session,companyId,userId,body);
+          return json(res,200,result);
+        }
+        if(applicationOwnedPermissions && /^\/roles\/\d+\/permissions$/.test(route)) {
+          throw new HttpError(404,'Izin fitur dikelola di aplikasi masing-masing.');
+        }
+        const rosterTarget=route.match(centralRosterRoute);
+        if(rosterTarget) {
+          if(!centralPermissions)throw new HttpError(404,'Pengaturan terpusat belum tersedia.');
+          if(session.issuer!==routing.modern)throw new HttpError(403,'Administrator TAGTOG diperlukan.');
+          if(request.method!=='GET')throw new HttpError(405,'Method not allowed.');
+          const [,company,app]=rosterTarget;
+          return json(res,200,await centralPermissions.roster(session,Number(company),app,url.searchParams));
+        }
+        const permissionTarget=route.match(centralPermissionRoute);
+        if(permissionTarget) {
+          if(!centralPermissions)throw new HttpError(404,'Pengaturan terpusat belum tersedia.');
+          if(session.issuer!==routing.modern)throw new HttpError(403,'Administrator TAGTOG diperlukan.');
+          if(url.search)throw new HttpError(400,'Gunakan kantor dan akun yang dipilih.');
+          const [,company,subject,app,resource]=permissionTarget;
+          const body=request.method==='PUT'?await readJson(request,262144):undefined;
+          return json(res,200,await centralPermissions.handle(session,Number(company),Number(subject),app,request.method,body,resource));
+        }
+        if(route==='/user-application-mappings') {
+          if(session.issuer!==routing.modern)throw new HttpError(403,'Administrator access is required.');
+          if(request.method!=='GET')throw new HttpError(405,'Method not allowed.');
+          if(url.search)throw new HttpError(400,'Invalid application directory request.');
+          const rows=await readDirectoryApplicationMappings(config.directoryApplicationMappingsFile).catch(()=>{
+            throw new HttpError(503,'Daftar tautan aplikasi belum tersedia.');
+          });
+          return json(res,200,rows);
+        }
+        const passwordTarget=route.match(adminPasswordRoute);
+        if(passwordTarget)return await changeUserPassword(request,res,url,session,Number(passwordTarget[1]));
+        const profileTarget=route.match(/^\/users\/([1-9]\d*)\/profile$/);
+        if(profileTarget) {
+          if(request.method!=='PUT') throw new HttpError(405,'Method not allowed.');
+          return json(res,200,await updateStaffProfile(session,Number(profileTarget[1]),await readJson(request)));
+        }
+        const policyTarget=route.match(packageAccessRoute);
+        if (policyTarget&&packageAccessPolicy&&!legacySession(session)) {
+          if (request.method!=='PUT') throw new HttpError(405,'Method not allowed.');
+          const targetId=Number(policyTarget[1]);
+          if (url.search||!Number.isSafeInteger(targetId)||targetId===session.user.id) throw new HttpError(400,'Pilih akun staf yang valid.');
+          const input=await readJson(request);
+          const {expectedVersion,expectedCompanyId}=input;
+          if (Object.keys(input).some(key=>!['mode','applications','expectedVersion','expectedCompanyId'].includes(key))
+              ||!Number.isSafeInteger(expectedVersion)||expectedVersion<1
+              ||(expectedCompanyId!==undefined&&(!Number.isSafeInteger(expectedCompanyId)||expectedCompanyId<1))) {
+            throw new HttpError(400,'Muat ulang pengaturan akses akun lalu coba lagi.');
+          }
+          const policy=readPackageAccess(input);
+          const result=await iam(session,'/api'+route,{method:'PUT',body:{
+            ...policy,expectedVersion,...(expectedCompanyId!==undefined?{expectedCompanyId}:{}),
+          }});
+          if (result?.id!==targetId||expectedCompanyId!==undefined&&result.company?.id!==expectedCompanyId) {
+            throw new HttpError(502,'IAM belum mengonfirmasi akun yang diperbarui.');
+          }
+          confirmPackageAccess(result,policy,'IAM belum mengonfirmasi perubahan akses akun.');
+          return json(res,200,result);
+        }
+        const staffRoute=route.match(/^\/pms\/onboarding(?:\/([1-9]\d*))?$/);
+        if(staffRoute&&pmsStaffOnboarding&&session.issuer===routing.modern){
+          if(centralPermissions?.managesAccounts(config.companyId,'pms')) throw new HttpError(409,'Siapkan akun PMS dari menu Kelola → Akun & izin aplikasi.');
+          if(request.method!=='POST')throw new HttpError(405,'Method not allowed.');
+          if(url.search)throw new HttpError(400,'Pilih satu akun TAGTOG yang valid.');
+          const body=await readJson(request,2048);
+          return staffRoute[1]
+            ?json(res,200,await pmsStaffOnboarding.resume(session,Number(staffRoute[1]),body))
+            :json(res,201,await pmsStaffOnboarding.create(session,body));
+        }
+        if(accountAppAccess&&/^\/users\/\d+\/applications$/.test(route)){
+          const body=request.method==='PUT'?await readJson(request):undefined;
+          return json(res,200,await accountAppAccess.handle(route,request.method,session,body));
+        }
         if(route.startsWith('/ai/'))return json(res,200,await aiHttp.admin(route,request.method,request.method==='GET'?undefined:await readJson(request),session,iam));
+        const emsSetupRoute=route.match(/^\/companies\/([1-9]\d*)\/ems-staff-setup$/);
+        if(emsSetupRoute && packageEmsSetup && !legacySession(session)){
+          const companyId=Number(emsSetupRoute[1]);
+          if(!Number.isSafeInteger(companyId)||url.search)throw new HttpError(400,'Pilih company yang valid.');
+          if(!['GET','POST'].includes(request.method))throw new HttpError(405,'Method not allowed.');
+          const policy=await iam(session,'/api/companies/'+companyId+'/package');
+          if(request.method==='GET')return json(res,200,policy && activeEms(policy) ? packageEmsSetup.status(companyId,policy) : null);
+          const body=await readJson(request,2048);
+          if(!body || Array.isArray(body) || typeof body!=='object' || Object.keys(body).length)throw new HttpError(400,'Permintaan penyiapan EMS tidak valid.');
+          if(!activeEms(policy))throw new HttpError(409,'Aktifkan EMS di paket company dahulu.');
+          return json(res,200,packageEmsSetup.update(session,companyId,policy,true));
+        }
         const packageRoute=route.match(/^\/companies\/([1-9]\d*)\/package$/);
         if(packageRoute){
-          if(!Number.isSafeInteger(Number(packageRoute[1])))throw new HttpError(400,'Select a valid company.');
+          const companyId=Number(packageRoute[1]);
+          if(!Number.isSafeInteger(companyId))throw new HttpError(400,'Select a valid company.');
           if(!['GET','PUT'].includes(request.method))throw new HttpError(405,'Method not allowed.');
           const body=request.method==='PUT'?await readJson(request):undefined;
-          return json(res,200,await iam(session,'/api'+route,{method:request.method,body}));
+          const saved=await iam(session,'/api'+route,{method:request.method,body});
+          const setup=packageEmsSetup && !legacySession(session) && saved &&
+            (request.method==='PUT' ? packageEmsSetup.update(session,companyId,saved)
+              : activeEms(saved) && packageEmsSetup.status(companyId,saved));
+          return json(res,200,setup ? {...saved,emsStaffSetup:setup} : saved);
         }
-        if(route==='/application-instances'&&request.method==='GET')return json(res,200,[...new Set(config.applicationCatalog.map(app=>app.companyId))].map(companyId=>({companyId,apps:config.applicationCatalog.filter(app=>app.companyId===companyId).map(app=>({id:app.id,available:true}))})));
+        if(route==='/application-instances'&&request.method==='GET')return json(res,200,[...new Set(config.applicationCatalog.map(app=>app.companyId))].map(companyId=>({
+          companyId,apps:config.applicationCatalog.filter(app=>app.companyId===companyId).map(app=>({
+            id:app.id,available:true,...(app.id==='ems' && officeEmsClients.has(companyId) && session.issuer===routing.modern?{firstSuperAdmin:true}:{}),
+            ...(centralPermissions?.managesAccounts(companyId,app.id)?{accountManagement:true}:{})
+          }))
+        })));
         if(/^\/(users(?:\/\d+(?:\/(?:roles|status|company))?)?|roles(?:\/\d+(?:\/(?:systems|permissions))?)?|companies(?:\/[1-9]\d*)?)$/.test(route)) {
-          const body=request.method==='GET'||request.method==='DELETE'?undefined:await readJson(request);
+          let body=request.method==='GET'||request.method==='DELETE'?undefined:await readJson(request);
+          const creatingUser=route==='/users'&&request.method==='POST';
+          const changingEmail=/^\/users\/\d+$/.test(route)&&Object.hasOwn(body||{},'email');
+          let newStaffPolicy;
+          if (creatingUser) {
+            if (Object.hasOwn(body,'registerPortalLogin')) throw new HttpError(400,'Pengaturan rute login diisi oleh TAGTOG.');
+            if (Object.hasOwn(body,'packageAccess')&&(!packageAccessPolicy||legacySession(session)||body.companyId==null)) {
+              throw new HttpError(400,'Aturan akses paket hanya tersedia untuk staf yang memiliki company.');
+            }
+            if (packageAccessPolicy&&!legacySession(session)&&body.companyId!=null) {
+              if (!Number.isSafeInteger(body.companyId)||body.companyId<1) throw new HttpError(400,'Pilih company staf yang valid.');
+              newStaffPolicy=Object.hasOwn(body,'packageAccess')?readPackageAccess(body.packageAccess):followCompanyPackage;
+              body={...body,packageAccess:newStaffPolicy};
+            }
+          }
+          if (creatingUser&&newStaffPolicy&&loginRoutingLookup) {
+            body=await registerStaffLogin(body);
+          } else if (routing.enabled&&(creatingUser||changingEmail)&&await selectIam(body?.email)!==routing.modern) {
+            throw new HttpError(409,'Daftarkan email akun di daftar login TAGTOG sebelum menyimpan.');
+          }
           if(route===`/users/${session.user.id}`&&request.method==='DELETE')throw new HttpError(409,'Keep your own administrator account active.');
           if(route===`/users/${session.user.id}/status`&&body?.status!=='ACTIVE')throw new HttpError(409,'Keep your own administrator account active.');
           if(route===`/users/${session.user.id}/company`&&body?.companyId!=null)throw new HttpError(409,'Keep your platform administrator account outside company membership.');
           if(route===`/users/${session.user.id}/roles`&&request.method==='PUT') {const roles=await iam(session,'/api/roles');const adminRole=roles.find(role=>role.code==='SUPER_ADMIN');if(!Array.isArray(body?.roleIds)||!body.roleIds.includes(adminRole?.id))throw new HttpError(409,'Keep administrator access on your own account.');}
           if(/^\/roles\/\d+$/.test(route)&&['PUT','DELETE'].includes(request.method)){const roles=await iam(session,'/api/roles');const role=roles.find(item=>String(item.id)===route.split('/')[2]);if(role?.code==='SUPER_ADMIN'&&(request.method==='DELETE'||body?.status!=='ACTIVE'))throw new HttpError(409,'Keep the administrator role active.');}
-          const result=await iam(session,'/api'+route,{method:request.method,body});return json(res,200,result??{saved:true});
+          const result=accountAppAccess
+            ?await accountAppAccess.runGeneric(route,request.method,session,body)
+            :await iam(session,'/api'+route,{method:request.method,body});
+          if (newStaffPolicy) {
+            confirmPackageAccess(result,newStaffPolicy,'IAM belum mengonfirmasi akses staf. Periksa daftar akun sebelum mencoba lagi.');
+            if (!Number.isSafeInteger(result.id)||result.id<1||result.company?.id!==body.companyId) {
+              throw new HttpError(502,'IAM belum mengonfirmasi company akun staf. Periksa daftar akun sebelum mencoba lagi.');
+            }
+            if (body.registerPortalLogin&&
+                (result.portalLoginRegistered!==true||normalizeEmail(result.email)!==body.email)) {
+              throw new HttpError(502,'IAM belum mengonfirmasi rute login staf. Periksa daftar akun sebelum mencoba lagi.');
+            }
+            return json(res,200,centralPermissions?.managesAccounts(body.companyId,'pms') ? result : await finishStaffSetup(session,result));
+          }
+          return json(res,200,result??{saved:true});
         }
         const applicationRoute = route.match(/^\/(pms|crm)\/(users|links(?:\/[1-9]\d*)?)$/);
         if(applicationRoute) {
@@ -499,31 +1526,72 @@ function createPortalServer(options={}) {
           if(!Number.isSafeInteger(companyId))throw new HttpError(400,'Select a valid company.');
           const instance=config.applicationCatalog.find(row=>row.id===app&&row.companyId===companyId);
           if(!instance)throw new HttpError(404,'Aplikasi untuk company ini belum disiapkan.');
+          const linkSubject=applicationRoute[2].match(/^links\/([1-9]\d*)$/)?.[1];
+          if(applicationOwnedPermissions) {
+            if(session.issuer!==routing.modern)throw new HttpError(403,'Administrator TAGTOG diperlukan.');
+            if(request.method!=='GET' && !(linkSubject && ['PUT','DELETE'].includes(request.method))) {
+              throw new HttpError(405,'Di TAGTOG hanya tautan identitas yang dapat diubah.');
+            }
+          }
+          if(request.method!=='GET'&&centralPermissions?.managesAccounts(companyId,app))
+            throw new HttpError(409,'Kelola tautan dari menu Akun & izin aplikasi pada staf.');
+          if(instance.launchOnly)throw new HttpError(409,'Tautan akun aplikasi ini dikelola di clone.');
           await ensureInstance(companyId,app,true);
           const body=request.method==='GET'||request.method==='DELETE'?undefined:await readJson(request);
-          if(request.method==='PUT'&&/^links\/[1-9]\d*$/.test(applicationRoute[2])){const subject=applicationRoute[2].split('/')[1],user=await iam(session,'/api/users/'+subject);if(user?.company?.id!==companyId)throw new HttpError(403,'Pilih akun dari company yang sama.');}
+          if(applicationOwnedPermissions && request.method==='PUT' &&
+              (Object.keys(body).length!==1 || !Number.isSafeInteger(body[app+'UserId']) || body[app+'UserId']<1)) {
+            throw new HttpError(400,'Pilih satu identitas akun aplikasi yang valid.');
+          }
+          if(linkSubject && (request.method==='PUT' || (applicationOwnedPermissions && request.method==='DELETE'))){
+            const user=await iam(session,'/api/users/'+linkSubject);
+            if(user?.company?.id!==companyId)throw new HttpError(403,'Pilih akun dari company yang sama.');
+          }
           const endpoint='/api/tagtog/admin/'+applicationRoute[2];
           const result=await upstream(instance.baseUrl,endpoint,{method:request.method,token:session.accessToken,body});return json(res,200,result??{saved:true});
         }
         throw new HttpError(404,'Unknown access-management action.');
       }
       if(request.method!=='GET'&&request.method!=='HEAD')throw new HttpError(405,'Method not allowed.');
+      if(activateAccount&&(pathname==='/activate'||pathname==='/activate.js')){
+        if(url.search)throw new HttpError(400,'Masukkan kode di formulir aktivasi.');
+        res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+        return await serve(res,pathname==='/activate'?'activate.html':'activate.js');
+      }
       if(pathname==='/login'){
-        const session=await authenticate(request,res,{optional:true});
-        if(session)return redirect(res,safeReturnTo(url.searchParams.get('returnTo')));
-        return await serve(res,'login.html');
+        const workspace=url.searchParams.getAll('workspace');
+        const pmsLogin=workspace.length===1&&workspace[0]==='pms'&&routing.pmsStaffEnabled;
+        if(workspace.length&&!pmsLogin)throw new HttpError(404,'Not found.');
+        const session=await authenticate(request,res,{optional:true,allowPasswordSetup:true});
+        if(session)return redirect(res,pageAfterLogin(url.searchParams.get('returnTo'),session.user));
+        return await serve(res,'login.html',{pmsLogin});
       }
-      if(pathname==='/office' && officeTools) {
-        const session=await authenticate(request,res,{optional:true});
-        if(!session)return redirect(res,'/login?returnTo=%2Foffice');
-        if(!isOfficeAdmin(session.user))return redirect(res,'/');
-        return await serve(res,'office.html');
-      }
-      if(pathname==='/'||pathname==='/index.html'||pathname==='/admin'||pathname==='/admin/ai-quota'||pathname==='/logout'||pathname==='/integrations'){
+      if(pathname==='/'||pathname==='/index.html'||isAdminPage(pathname)||pathname==='/office'||pathname==='/logout'||pathname==='/integrations'||pathname==='/set-password'){
         const entry=pathname==='/integrations'?crmHandoff(url):null;
-        const session=await authenticate(request,res,{optional:true,admin:pathname==='/admin'||pathname==='/admin/ai-quota'});
-        if(!session)return redirect(res,'/login?returnTo='+encodeURIComponent(pathname+(entry?.search||'')));
-        return await serve(res,pathname==='/admin/ai-quota'?'ai-quota.html':pathname==='/admin'?'admin.html':pathname==='/logout'?'logout.html':pathname==='/integrations'?'integration.html':'index.html');
+        const session=await authenticate(request,res,{optional:true,allowPasswordSetup:true});
+        if(!session){
+          const section=url.searchParams.get('section');
+          const adminSearch=pathname==='/admin' && ['companies','users','roles','links','platform-admins'].includes(section)
+            ? '?section='+section : '';
+          return redirect(res,'/login?returnTo='+encodeURIComponent(pathname+(entry?.search||adminSearch)));
+        }
+        if (pathname==='/set-password') {
+          if (session.user.passwordChangeRequired!==true) return redirect(res,pageAfterLogin('/',session.user));
+          return await serve(res,'set-password.html');
+        }
+        if (session.user.passwordChangeRequired===true && pathname!=='/logout') return redirect(res,'/set-password');
+        if(isAdminPage(pathname)&&!canOpenAdminPage(pathname,session.user))return redirect(res,'/');
+        const managesPlatform = isAdmin(session.user) && typeof session.user.passwordChangeRequired==='boolean';
+        if (pathname===platformAdminPage && !managesPlatform) return redirect(res,'/admin');
+        if (pathname==='/admin' && managesPlatform && url.searchParams.get('section')==='platform-admins') {
+          return redirect(res,platformAdminPage);
+        }
+        if(pathname==='/office'){
+          if(session.issuer!==routing.modern||!isOfficeAdmin(session.user))return redirect(res,'/');
+          return await serve(res,'office.html');
+        }
+        return await serve(res,pathname==='/admin/ai-quota'?'ai-quota.html':
+          pathname==='/admin'||pathname===platformAdminPage?'admin.html':
+          pathname==='/logout'?'logout.html':pathname==='/integrations'?'integration.html':'index.html');
       }
       const relative=pathname.slice(1);
       if(publicFiles.has(relative)||/^assets\/[A-Za-z0-9._-]+\.(svg|png|jpg|ico)$/.test(relative))return await serve(res,relative);
@@ -532,11 +1600,11 @@ function createPortalServer(options={}) {
       const known=error instanceof HttpError||error instanceof SyncError||error instanceof BackgroundError||error instanceof AiHttpError||error instanceof AiQuotaError;
       const status=known?error.status:500;
       const message=known?error.message:'The portal could not complete this request.';
-      if(request.url.startsWith('/api/'))return json(res,status,{error:{message,...((error instanceof HttpError||error instanceof AiHttpError||error instanceof AiQuotaError)&&error.code?{code:error.code}:{}),...(error instanceof SyncError&&error.details?{details:error.details}:{})}});
+      if(request.url.startsWith('/api/'))return json(res,status,{error:{message,...(known&&error.code?{code:error.code}:{}),...(error instanceof SyncError&&error.details?{details:error.details}:{})}});
       res.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});res.end(message);
     }
   });
-  const cleanup=setInterval(()=>{const now=Date.now();for(const[id,session]of sessions)if(session.expiresAt<=now)sessions.delete(id);for(const[ip,attempts]of loginAttempts)if(now-attempts.start>60000)loginAttempts.delete(ip);},60000);cleanup.unref();server.on('listening',()=>{if(config.backgroundSync)backgroundWorker.start();});server.on('close',()=>{clearInterval(cleanup);backgroundWorker.close();dataSync.close();});
+  const cleanup=setInterval(()=>{const now=Date.now();for(const[id,session]of sessions)if(session.expiresAt<=now)sessions.delete(id);loginThrottle.prune();passwordChangeThrottle.prune();},60000);cleanup.unref();server.on('listening',()=>{if(config.backgroundSync)backgroundWorker.start();});server.on('close',()=>{clearInterval(cleanup);packageEmsSetup?.close();backgroundWorker.close();dataSync.close();});
   return server;
 }
 class ConfigFileError extends Error {}
@@ -572,15 +1640,31 @@ async function loadConfig(environment = process.env) {
     TAGTOG_CRM_URL: 'crmFrontendUrl',
     TAGTOG_EMS_API_URL: 'emsBaseUrl',
     TAGTOG_EMS_URL: 'emsFrontendUrl',
+    TAGTOG_EMS_SCANNER_ORIGIN: 'emsScannerOrigin',
     TAGTOG_EMS_CALLBACK_URI: 'emsCallbackUri',
-    TAGTOG_EMS_CLIENT_ID: 'emsSsoClientId'
+    TAGTOG_EMS_CLIENT_ID: 'emsSsoClientId',
+    TAGTOG_MODERN_LOGIN_LOOKUP_KEY_FILE: 'modernLoginLookupKeyFile',
+    TAGTOG_LEGACY_LOGIN_LOOKUP_KEY_FILE: 'legacyLoginLookupKeyFile'
   };
   for (const [name, field] of Object.entries(originOverrides)) {
     if (environment[name]) portal[field] = environment[name];
   }
+  if (environment.TAGTOG_PMS_ENABLED) portal.pmsEnabled = environment.TAGTOG_PMS_ENABLED === 'true';
   if (environment.TAGTOG_CRM_ENABLED) portal.crmEnabled = environment.TAGTOG_CRM_ENABLED === 'true';
   if (environment.TAGTOG_EMS_ENABLED) portal.emsEnabled = environment.TAGTOG_EMS_ENABLED === 'true';
+  if (environment.TAGTOG_PACKAGE_ACCESS_POLICY_ENABLED) portal.packageAccessPolicy = environment.TAGTOG_PACKAGE_ACCESS_POLICY_ENABLED === 'true';
   if (environment.TAGTOG_OFFICE_OWNER_ON_CREATE) portal.officeOwnerOnCreate = environment.TAGTOG_OFFICE_OWNER_ON_CREATE === 'true';
+  if (environment.TAGTOG_OFFICE_STAFF_PASSWORD_ENABLED) portal.officeStaffPasswordEnabled = environment.TAGTOG_OFFICE_STAFF_PASSWORD_ENABLED === 'true';
+  if (environment.TAGTOG_NATIVE_PERMISSION_OWNER !== undefined) portal.nativePermissionOwner = environment.TAGTOG_NATIVE_PERMISSION_OWNER;
+  const routing = createIamRouting(portal);
+  if (routing.enabled) {
+    try { await routing.validate(); }
+    catch { throw new ConfigFileError('The configured modern IAM accounts file is invalid or unreadable.'); }
+  }
+  try { await validateActivationConfig(portal.accountActivationHelper,portal.accountActivationHelperKeyFile,routing); }
+  catch { throw new ConfigFileError('The activation helper configuration or key file is invalid.'); }
+  try { await validateLoginLookupConfig(portal,routing); }
+  catch { throw new ConfigFileError('The IAM login routing key files are invalid or unreadable.'); }
   return portal;
 }
 

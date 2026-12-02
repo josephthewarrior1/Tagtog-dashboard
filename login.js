@@ -8,6 +8,22 @@
   const label=document.querySelector('#submit-label');
   const error=document.querySelector('#login-error');
   const status=document.querySelector('#login-status');
+  const params=new URLSearchParams(location.search);
+  const pmsWorkspace=params.getAll('workspace').length===1&&params.get('workspace')==='pms';
+  const returnTo=localPath(params.get('returnTo')||'/');
+  const switchLink=document.querySelector('[data-workspace-switch]');
+  try{
+    if(sessionStorage.getItem('tagtog:password-changed')==='1'){
+      sessionStorage.removeItem('tagtog:password-changed');
+      const intro=document.querySelector('.login-intro p');
+      if(intro){intro.lang='id';intro.textContent='Password berhasil diubah. Masuk lagi dengan password baru.';}
+    }
+  }catch{}
+  if(switchLink&&returnTo!=='/'){
+    const target=new URL(switchLink.href,location.origin);
+    target.searchParams.set('returnTo',returnTo);
+    switchLink.href=target.pathname+target.search;
+  }
   let pending=false;
 
   function localPath(value){
@@ -33,8 +49,8 @@
     try{
       const response=await fetch('/api/auth/login',{
         method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({email:email.value.trim(),password:password.value,returnTo:localPath(new URLSearchParams(location.search).get('returnTo')||'/')}),
-        signal:AbortSignal.timeout(15000)
+        body:JSON.stringify({email:email.value.trim(),password:password.value,returnTo,...(pmsWorkspace&&{workspace:'pms'})}),
+        signal:AbortSignal.timeout(pmsWorkspace?65000:15000)
       });
       const result=await response.json().catch(()=>null);
       if(!response.ok){

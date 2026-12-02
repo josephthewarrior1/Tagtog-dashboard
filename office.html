@@ -8,9 +8,11 @@
   <link rel="icon" href="/assets/tagtog-symbol.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/admin.css">
   <link rel="stylesheet" href="/theme.css">
-  <link rel="stylesheet" href="/office.css">
-  <script defer src="/portal-shell.js"></script>
-  <script defer src="/office.js"></script>
+  <link rel="stylesheet" href="/office.css?v=account-manager-2">
+  <script defer src="/profile-password.js"></script>
+  <script defer src="/account-menu.js"></script>
+  <script defer src="/portal-shell.js?v=app-settings-1"></script>
+  <script defer src="/office.js?v=staff-password-1"></script>
 </head>
 <body class="admin-page office-page">
   <a class="skip-link" href="#main">Lewati ke konten</a>
@@ -25,6 +27,7 @@
       <p class="nav-label workspace-label">WORKSPACE</p>
       <a class="nav-item active" href="/office" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3m3-14a3 3 0 0 1 0 6m1 3a5 5 0 0 1 2 4"/></svg><span>Pengguna Kantor</span></a>
     </nav>
+    <nav class="application-settings-nav" aria-label="Pengaturan EMS" hidden></nav>
     <div class="sidebar-bottom"><span class="workspace-presence" aria-hidden="true"></span><p id="office-sidebar-name">Workspace</p></div>
   </aside>
   <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
@@ -33,7 +36,7 @@
     <header class="topbar">
       <a class="brand brand-official" href="/" aria-label="Beranda TAGTOG"><img class="brand-wordmark" src="/assets/tagtog-logo.svg" width="184" height="40" alt="TAGTOG"><img class="brand-symbol" src="/assets/tagtog-symbol.svg" width="32" height="25" alt=""></a>
       <button class="icon-button mobile-menu" type="button" data-shell-menu aria-label="Buka navigasi" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <div class="topbar-tools"><div class="portal-breadcrumb" id="office-breadcrumb">Workspace</div><a class="secondary-button" href="/logout">Keluar</a></div>
+      <div class="topbar-tools"><div class="portal-breadcrumb" id="office-breadcrumb">Workspace</div><div class="account-control"></div></div>
     </header>
     <main id="main" tabindex="-1">
       <div class="office-heading">

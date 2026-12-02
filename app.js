@@ -10,6 +10,10 @@
   const menuButton = $("[data-action='menu']");
   const backdrop = $("#sidebar-backdrop");
   const mobileQuery = window.matchMedia("(max-width: 760px)");
+  const account = window.createTagtogAccountMenu($(".account-control"), {
+    beforeOpen: hideSearchResults,
+    beforeDialog: () => { closeMenu(false); hideSearchResults(); },
+  });
   let focusBeforeDialog = null;
   let focusBeforeMenu = null;
   let portalSession = null;
@@ -21,14 +25,25 @@
       id: "ems",
       name: "EMS",
       fullName: "Event Management System",
+      subtitle: "Event Management",
       icon: "event",
       description: "Plan, organize, and deliver meaningful events.",
       features: ["Events", "Participants", "Reports"]
     },
     {
+      id: "ems-scanner",
+      name: "Scanner EMS",
+      fullName: "Scanner EMS",
+      subtitle: "Check-in event",
+      icon: "scanner",
+      description: "Scan QR peserta di checkpoint yang ditugaskan ke akunmu.",
+      features: ["Checkpoint", "Scan QR"]
+    },
+    {
       id: "pms",
       name: "PMS",
       fullName: "Project Management System",
+      subtitle: "Project Management",
       icon: "project",
       description: "Turn ideas into real progress with your team.",
       features: ["Tasks", "Timeline", "Collaboration"]
@@ -37,6 +52,7 @@
       id: "crm",
       name: "CRM",
       fullName: "Customer Relationship Management",
+      subtitle: "Customer Relationships",
       icon: "relationship",
       description: "Build stronger relationships and grow together.",
       features: ["Contacts", "Companies", "Activities"]
@@ -63,7 +79,8 @@
 
   function emptyWorkspaceCopy(query) {
     if (query) return ['Tidak ada aplikasi yang cocok', 'Coba kata kunci lain atau kosongkan pencarian.'];
-    if (portalSession?.isAdmin) return ['Administrasi platform', 'Buka Users & Access untuk mengatur company, akun, dan paket.'];
+    if (portalSession?.isAdmin) return ['Administrasi platform', 'Buka Kantor & Pengguna untuk mengatur kantor, akun, dan paket.'];
+    if (portalSession?.isTagtogAdmin) return ['Kantor yang ditangani', 'Buka paket atau daftar anggota sesuai izin akunmu.'];
     const company = portalSession?.user?.company;
     if (!company) return ['Company belum ditetapkan', 'Minta administrator memilih kantor yang sesuai untuk akun ini.'];
     if (company.status !== 'ACTIVE') return ['Company tidak aktif', 'Hubungi administrator untuk mengaktifkan kembali company.'];
@@ -90,21 +107,26 @@
 
   function cardMarkup(application) {
     const url = getApplicationUrl(application.id);
+    const scanner = application.id === 'ems-scanner';
     const actionContent = `<span>Open ${application.name}</span><span class="action-arrow">${icon("arrow")}</span>`;
     const action = url
-      ? `<a class="app-open" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${application.name} in a new tab">${actionContent}</a>`
+      ? `<a class="app-open" href="${escapeHtml(url)}"${launchTarget(application.id)} aria-label="Open ${application.name}${launchTarget(application.id) ? ' in a new tab' : ''}">${actionContent}</a>`
       : `<button class="app-open" type="button" data-open-app="${application.id}" aria-label="Open ${application.name} preview">${actionContent}</button>`;
 
     return `
       <article class="app-card ${application.id}" aria-labelledby="${application.id}-title">
-        <div class="app-visual" aria-hidden="true"><img src="/assets/app-${application.id}.svg" width="300" height="170" alt=""></div>
+        <div class="app-visual" aria-hidden="true">${scanner ? icon(application.icon) : `<img src="/assets/app-${application.id}.svg" width="300" height="170" alt="">`}</div>
         <div class="app-card-body">
-          <div class="app-heading"><span class="app-icon">${icon(application.icon)}</span><div class="app-heading-copy"><h3 id="${application.id}-title">${application.name}</h3><p class="app-name">${{ems:"Event Management",pms:"Project Management",crm:"Customer Relationships"}[application.id]}</p></div><button class="app-more" type="button" data-app-details="${application.id}" aria-label="About ${application.name}">${icon("more")}</button></div>
+          <div class="app-heading"><span class="app-icon">${icon(application.icon)}</span><div class="app-heading-copy"><h3 id="${application.id}-title">${application.name}</h3><p class="app-name">${application.subtitle}</p></div><button class="app-more" type="button" data-app-details="${application.id}" aria-label="About ${application.name}">${icon("more")}</button></div>
           <p class="app-description">${application.description}</p>
           <ul class="app-features" aria-label="${application.name} features">${application.features.map(feature => `<li>${feature}</li>`).join("")}</ul>
           ${action}
         </div>
       </article>`;
+  }
+
+  function launchTarget(id) {
+    return id === 'ems' || id === 'ems-scanner' ? '' : ' target="_blank" rel="noopener noreferrer"';
   }
 
   function matchingApplications() {
@@ -151,10 +173,11 @@
 
   function openDialog(markup, focusTarget) {
     closeMenu(false);
+    account.closeMenu();
     hideSearchResults();
     focusBeforeDialog = focusTarget || document.activeElement;
     $("#dialog-content").innerHTML = markup;
-    dialog.showModal();
+    if (!dialog.open) dialog.showModal();
     dialog.querySelector("[data-autofocus]")?.focus();
   }
 
@@ -170,7 +193,8 @@
       closeMenu(false);
       if (returnTarget?.isConnected) returnTarget.focus();
       hideSearchResults();
-      window.open(url, "_blank", "noopener,noreferrer");
+      if (id === 'ems') window.location.assign(url);
+      else window.open(url, "_blank", "noopener,noreferrer");
       return;
     }
 
@@ -197,7 +221,7 @@
       <p class="dialog-subtitle">${application.fullName}</p>
       <p class="dialog-copy">${application.description}</p>
       <div class="preview-notice">${application.features.join(' · ')}<br>Your existing account and role continue in ${application.name}.</div>
-      <div class="dialog-actions"><button class="secondary-button" type="button" data-action="close-dialog">Back</button>${url ? `<a class="primary-button" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" data-autofocus>Open ${application.name}</a>` : '<button class="primary-button" type="button" data-action="close-dialog" data-autofocus>Got it</button>'}</div>
+      <div class="dialog-actions"><button class="secondary-button" type="button" data-action="close-dialog">Back</button>${url ? `<a class="primary-button" href="${escapeHtml(url)}"${launchTarget(id)} data-autofocus>Open ${application.name}</a>` : '<button class="primary-button" type="button" data-action="close-dialog" data-autofocus>Got it</button>'}</div>
     `, trigger);
   }
 
@@ -243,20 +267,9 @@
     `, mobileQuery.matches ? menuButton : trigger);
   }
 
-  function openProfile(trigger) {
-    const user = portalSession?.user;
-    if (!user) return;
-    openDialog(`
-      <div class="profile-detail"><span class="avatar" aria-hidden="true">${escapeHtml(user.fullName?.slice(0,1)||'?')}</span><div><h2 id="dialog-title">${escapeHtml(user.fullName)}</h2><p>${escapeHtml(user.email)}</p></div></div>
-      <p class="dialog-copy">${portalSession.isAdmin?'Administrator platform':escapeHtml(user.company?.name||'Company belum ditetapkan')}</p>
-      <div class="preview-notice">Signing out here also ends your connected workspace sessions.</div>
-      <p id="logout-error" class="dialog-copy" role="alert" hidden></p>
-      <div class="dialog-actions"><button class="primary-button" type="button" data-action="logout" data-autofocus>Keluar dari semua aplikasi</button><button class="secondary-button" type="button" data-action="close-dialog">Back</button></div>
-    `, mobileQuery.matches && sidebar.contains(trigger) ? menuButton : trigger);
-  }
-
   function openMenu() {
     if (!mobileQuery.matches) return;
+    account.closeMenu();
     focusBeforeMenu = document.activeElement;
     sidebar.inert = false;
     sidebar.classList.add("mobile-open");
@@ -326,8 +339,7 @@
       case "close-menu": return closeMenu();
       case "guide": return openGuide(trigger);
       case "notifications": return openNotifications(trigger);
-      case "profile": return openProfile(trigger);
-      case "logout": return logout(trigger);
+      case "profile": return account.showProfile(trigger);
       case "close-dialog": return dialog.close();
       case "clear-search": clearSearch(); search.focus(); return;
     }
@@ -363,11 +375,11 @@
   });
 
   document.addEventListener("keydown", event => {
-    if (dialog.open) return;
+    if (dialog.open || account.dialogOpen || event.defaultPrevented) return;
     if (sidebar.classList.contains("mobile-open")) {
       if (event.key === "Escape") { event.preventDefault(); closeMenu(); return; }
       if (event.key === "Tab") {
-        const focusable = [...sidebar.querySelectorAll("a[href], button:not([disabled])")];
+        const focusable = [...sidebar.querySelectorAll("a[href], button:not([disabled]), summary")].filter(el => el.getClientRects().length);
         const first = focusable[0];
         const last = focusable.at(-1);
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
@@ -387,6 +399,7 @@
   });
 
   dialog.addEventListener("close", () => {
+    if (dialog.open) return;
     if (focusBeforeDialog?.isConnected) focusBeforeDialog.focus();
     hideSearchResults();
   });
@@ -403,21 +416,12 @@
 
   if (/Mac|iPhone|iPad/.test(navigator.platform)) $("#search-shortcut").textContent = "⌘ K";
   sidebar.inert = mobileQuery.matches;
-  async function logout(button) {
-    button.disabled=true;
-    try {
-      const response=await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':portalSession.csrfToken},body:'{}'});
-      const result=await response.json();
-      if(!response.ok)throw new Error(result.error?.message||'Unable to sign out. Please try again.');
-      location.assign('/login');
-    }catch(error){const message=$('#logout-error');message.textContent=error.message;message.hidden=false;button.disabled=false;}
-  }
   async function loadSession() {
     const generation=++sessionGeneration;sessionRequest?.abort();const request=new AbortController();sessionRequest=request;
     try {
       const response=await fetch('/api/session',{cache:'no-store',signal:request.signal});
       if(generation!==sessionGeneration)return;
-      if(response.status===401){location.assign('/login');return;}
+      if(response.status===401){account.setSession(null);location.assign('/login');return;}
       const data=await response.json();
       if(generation!==sessionGeneration)return;
       if(!response.ok)throw new Error(data.error?.message||'Unable to load your workspace.');
@@ -426,25 +430,27 @@
       clearTimeout(packageRefreshTimer);
       const nextBoundary = [data.user.company?.package?.startsAt, data.user.company?.package?.endsAt].map(value => Date.parse(value)).filter(value => Number.isFinite(value) && value > Date.now()).sort((a, b) => a - b)[0];
       if (nextBoundary) packageRefreshTimer = setTimeout(loadSession, Math.min(2147483647, Math.max(1000, nextBoundary - Date.now() + 100)));
-      const name=data.user.fullName||data.user.email;
-      $('.profile-copy strong').textContent=name;
-      $('.profile-copy small').textContent=data.isAdmin?'Administrator platform':data.user.company?.name||'Company belum ditetapkan';
-      $('.welcome-description').textContent=data.isAdmin?'Kelola company, akun, dan akses aplikasi melalui Users & Access.':data.user.company?`Workspace ${data.user.company.name}. Pilih aplikasi untuk melanjutkan pekerjaan kantor.`:'Minta admin menetapkan company akun ini untuk membuka aplikasi kantor.';
-      $('.profile-button').setAttribute('aria-label','Open profile for '+name);
-      $('.profile-button .avatar').textContent=name.trim().split(/\s+/).slice(0,2).map(part=>part.slice(0,1)).join('').toUpperCase();
+      const name=account.setSession(data);
+      const managesPackages = data.isTagtogAdmin === true && data.isAdmin !== true;
+      const canOpenAdmin = data.isAdmin === true || managesPackages;
+      $('.welcome-description').textContent=data.isAdmin?'Kelola kantor, akun, dan paket dari Kantor & Pengguna.':managesPackages?'Buka kantor yang ditangani sesuai izin akunmu.':data.user.company?`Workspace ${data.user.company.name}. Pilih aplikasi untuk melanjutkan pekerjaan kantor.`:'Minta admin menetapkan company akun ini untuk membuka aplikasi kantor.';
       $('#welcome-name').textContent=', '+name.trim().split(/\s+/)[0];
-      $('#sidebar-company').textContent=data.isAdmin?'Platform administration':data.user.company?.name||'Company belum ditetapkan';
-      if(data.user.company&&!data.isAdmin) $('.welcome-description').textContent='All your applications. All your work. Right here.';
+      $('#sidebar-company').textContent=data.isAdmin?'Super Admin TAGTOG':managesPackages?'Admin TAGTOG':data.user.company?.name||'Company belum ditetapkan';
+      if(data.user.company&&!canOpenAdmin) $('.welcome-description').textContent='All your applications. All your work. Right here.';
       $('.welcome-copy .eyebrow').lastChild.textContent='WELCOME BACK, '+name.split(' ')[0].toUpperCase();
       $$('nav [data-open-app]').forEach(button=>{button.hidden=!data.apps.some(app=>app.id===button.dataset.openApp);});
       $('#application-nav-group').hidden=data.apps.length===0;
-      $('#access-nav').hidden=!data.isAdmin;
-      $('#office-nav').hidden=data.officeAdmin!==true;
+      window.renderTagtogSettingsNavigation(data, data.apps.some(app => app.id === 'ems'));
+      $('#access-nav span').textContent=managesPackages?'Kantor yang ditangani':'Kantor & Pengguna';
+      $('#access-nav').hidden=!canOpenAdmin;
+      $('#platform-admin-nav').hidden=!(data.isAdmin===true&&data.platformAdminManagement===true);
+      $('#office-nav').hidden=!(data.officeStaffEnabled===true && data.user.officeAdmin===true);
       $('#ai-quota-nav').hidden=!data.isAdmin;
-      $('#manage-access-link').hidden=!data.isAdmin;
-      $('#workspace-details').hidden=data.isAdmin;
+      $('#manage-access-link').firstChild.textContent=managesPackages?'Lihat kantor ':'Kantor & Pengguna ';
+      $('#manage-access-link').hidden=!canOpenAdmin;
+      $('#workspace-details').hidden=canOpenAdmin;
       $('#data-sync-nav').hidden=data.dataSync?.available!==true;
-      $('#workspace-nav-label').hidden=!data.isAdmin&&data.officeAdmin!==true&&data.dataSync?.available!==true;
+      $('#workspace-nav-label').hidden=!canOpenAdmin&&$('#office-nav').hidden&&data.dataSync?.available!==true;
       $('#data-sync-callout').hidden=data.dataSync?.available!==true;
       $('#workspace-error').hidden=true;
       renderPackage();
@@ -452,7 +458,7 @@
       updateNotificationBadge();
       document.body.dataset.sessionState="ready";
       $("#nav-loading").hidden=true;
-    }catch(error){if(generation!==sessionGeneration||error.name==='AbortError')return;portalSession=null;window.TagtogSyncAlerts?.setSession(null);clearTimeout(packageRefreshTimer);$('#company-package').hidden=true;$('#company-package').replaceChildren();$('#app-grid').replaceChildren();$('#result-count').textContent='';$('#workspace-error').textContent=error.message;$('#workspace-error').hidden=false;$$('nav [data-open-app]').forEach(button=>{button.hidden=true;});$('#access-nav').hidden=true;$('#office-nav').hidden=true;$('#ai-quota-nav').hidden=true;$('#manage-access-link').hidden=true;$('#data-sync-nav').hidden=true;$('#workspace-nav-label').hidden=true;$('#data-sync-callout').hidden=true;updateNotificationBadge();}
+    }catch(error){if(generation!==sessionGeneration||error.name==='AbortError')return;window.renderTagtogSettingsNavigation(null,false);portalSession=null;account.setSession(null);window.TagtogSyncAlerts?.setSession(null);clearTimeout(packageRefreshTimer);$('#company-package').hidden=true;$('#company-package').replaceChildren();$('#app-grid').replaceChildren();$('#result-count').textContent='';$('#workspace-error').textContent=error.message;$('#workspace-error').hidden=false;$$('nav [data-open-app]').forEach(button=>{button.hidden=true;});$('#access-nav').hidden=true;$('#platform-admin-nav').hidden=true;$('#office-nav').hidden=true;$('#ai-quota-nav').hidden=true;$('#manage-access-link').hidden=true;$('#data-sync-nav').hidden=true;$('#workspace-nav-label').hidden=true;$('#data-sync-callout').hidden=true;updateNotificationBadge();}
     finally{if(sessionRequest===request){sessionRequest=null;if(document.body.dataset.sessionState==="loading"){document.body.dataset.sessionState="failed";$("#nav-loading").hidden=true;}}}
   }
   const notificationObserver=new MutationObserver(updateNotificationBadge);

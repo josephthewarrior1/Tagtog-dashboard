@@ -21,3 +21,19 @@ main{padding:35px 36px 28px}.content-wrap{max-width:1420px;margin:0 auto}.welcom
 @media(max-width:1100px){.brand .brand-wordmark{width:166px}}
 @media(max-width:760px){.brand .brand-wordmark{width:160px}}
 @media(max-width:570px){.brand .brand-wordmark{display:none}.brand .brand-symbol{display:block;width:32px;height:25px}}
+
+.ems-scanner .app-visual {
+  display: grid;
+  place-items: center;
+  background: #e9f0fd;
+  color: #2c65c3;
+}
+.ems-scanner .app-visual > .icon {
+  width: 76px;
+  height: 76px;
+  stroke-width: 1;
+}
+.ems-scanner .app-heading > .app-icon {
+  background: #e9f0fd;
+  color: #2c65c3;
+}

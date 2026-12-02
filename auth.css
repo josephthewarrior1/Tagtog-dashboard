@@ -523,3 +523,48 @@ body.auth-login {
     margin-top: 16px;
   }
 }
+
+.auth-page.auth-activation {
+  background: #f8f4ef;
+}
+
+.auth-activation .auth-form-panel {
+  border-top: 3px solid var(--brand);
+}
+
+.auth-activation .auth-brand img {
+  width: 168px;
+}
+
+.auth-activation .auth-field {
+  margin-bottom: 17px;
+}
+
+#activation-password-note {
+  margin: 8px 0 0;
+  color: var(--auth-muted);
+  font-size: 12px;
+}
+
+#activation-submit {
+  width: 100%;
+  min-height: 49px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--brand);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#activation-submit:hover {
+  background: var(--brand-hover);
+}
+
+#activation-submit:disabled {
+  opacity: .65;
+  cursor: wait;
+}
+.auth-set-password .account-password-actions { grid-template-columns: 1fr; }
+.auth-set-password .account-password-actions button { border: 1px solid transparent; border-radius: 8px; }

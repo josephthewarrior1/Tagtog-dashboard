@@ -18,10 +18,17 @@ async function fixture(t, options={}){
     const data=value=>Response.json({data:value});
     if(registration.nativeProject&&route==='/api/auth/tagtog/exchange')return data({token:'a'.repeat(32),expiresIn:300});
     if(registration.nativeProject&&route==='/api/integrations/tagtog/projects/101')return data(registration.nativeProject);
-    if(route==='/api/auth/login')return data({accessToken:'private-access-token',refreshToken:'private-refresh-token',expiresIn:3600});
+    if(route==='/api/auth/login'){
+      const other=registration.otherMember&&JSON.parse(options.body).email==='another@example.invalid';
+      return data({accessToken:other?'private-other-token':'private-access-token',refreshToken:'private-refresh-token',expiresIn:3600});
+    }
     if(route==='/api/auth/refresh'){state.refreshes++;return data({accessToken:'rotated-access-token',refreshToken:'rotated-refresh-token',expiresIn:3600});}
-    if(route==='/api/me'){if(state.me401){state.me401=false;return Response.json({}, {status:401});}return data({id:1,email:'test@example.invalid',fullName:'Test Member',status:state.active?'ACTIVE':'INACTIVE',platformAdmin:state.platformAdmin??(state.admin&&state.companyId===null),company:state.companyId===null?null:{id:state.companyId,name:'Office '+state.companyId,status:state.companyStatus},officeAdmin:state.officeAdmin===true,roles:state.admin?[{code:'SUPER_ADMIN',name:'Administrator'}]:[{code:'VIEWER',name:'Viewer'}]});}
-    if (registration.officeOwnerOnCreate && route.startsWith('/api/office/')) {
+    if(route==='/api/me'){
+      if(state.me401){state.me401=false;return Response.json({}, {status:401});}
+      const other=registration.otherMember&&options.headers.Authorization==='Bearer private-other-token';
+      return data({id:other?2:1,email:other?'another@example.invalid':'test@example.invalid',fullName:'Test Member',status:state.active?'ACTIVE':'INACTIVE',platformAdmin:!other&&(state.platformAdmin??(state.admin&&state.companyId===null)),company:state.companyId===null?null:{id:state.companyId,name:'Office '+state.companyId,status:state.companyStatus},roles:state.admin&&!other?[{code:'SUPER_ADMIN',name:'Administrator'}]:[{code:'VIEWER',name:'Viewer'}],...(registration.officeStaff?{officeAdmin:state.officeAdmin===true}:{})});
+    }
+    if (registration.officeStaff && route.startsWith('/api/office/')) {
       const respondedStaff={id:3,fullName:'New Staff',email:'new.staff@example.invalid',status:'ACTIVE',
         packageAccess:{mode:'FOLLOW_PACKAGE',applications:[]},officeAdmin:false};
       if (route==='/api/office/staff'&&options.method==='GET') return data({
@@ -44,7 +51,7 @@ async function fixture(t, options={}){
       if (route==='/api/office/admins/3') return data({enabled:options.method==='PUT'?JSON.parse(options.body).enabled:false});
       return Response.json({},{status:404});
     }
-    if (route==='/api/companies/1/staff-creation' && registration.officeOwnerOnCreate) {
+    if (route==='/api/companies/1/staff-creation' && registration.officeStaff) {
       if (options.method==='PUT') {
         const {limit}=JSON.parse(options.body);
         const used=state.staffCreation?.used ?? 0;
@@ -62,19 +69,96 @@ async function fixture(t, options={}){
         passwordHash:'unexpected-upstream-field',
       }}},{status:201});
     }
+    if (state.firstAdminRoster && route==='/api/users' && options.method==='GET') return data(state.firstAdminRoster);
+    if (state.firstAdminRoster && route==='/api/tagtog/admin/companies/1/first-super-admin') {
+      assert.equal(new URL(url).origin,'http://127.0.0.1:8189');
+      assert.equal(options.headers.Authorization,'Bearer private-access-token');
+      if (options.method==='PUT') {
+        const {subject}=JSON.parse(options.body);
+        state.firstAdminSubject=subject;
+        return data({companyId:1,subject,assigned:true,created:true});
+      }
+      return data({companyId:1,configured:Boolean(state.firstAdminSubject),
+        managerSubjects:state.firstAdminSubject?[state.firstAdminSubject]:[],eligibleSubjects:['3','4','5','6','7']});
+    }
+    if (registration.officeEmsSettings && route==='/api/sso/token') {
+      assert.equal(new URL(url).origin,'http://127.0.0.1:8181');
+      assert.equal(options.headers.Authorization,undefined);
+      const payload=JSON.parse(options.body);
+      const authorization=state.calls.findLast(call=>call.route==='/api/sso/authorize');
+      assert.equal(payload.clientId,'ems-local');
+      assert.equal(payload.clientSecret,registration.officeEmsSettings[0].clientSecret);
+      assert.equal(payload.code,registration.emsScannerOrigin?'p'.repeat(43):'one-use-auth-code');
+      assert.equal(require('node:crypto').createHash('sha256').update(payload.codeVerifier).digest('base64url'),
+        JSON.parse(authorization.body).codeChallenge);
+      return data({accessToken:'actor.office-test.signature',user:{id:state.emsOfficeTokenUserId??1}});
+    }
+    if (route==='/api/me/tagtog-access' || route==='/api/office-ems/management/capabilities') {
+      assert.equal(options.headers.Authorization,'Bearer actor.office-test.signature');
+      if (state.emsRightsStatus) return Response.json({},{status:state.emsRightsStatus});
+      return data({subject:'1',companyId:1,scope:'WORKSPACE',canManageEms:state.nativeEmsAdmin===true,...state.emsRights});
+    }
+    if (route==='/api/tagtog/scanner-access') {
+      assert.equal(new URL(url).origin,'http://127.0.0.1:8190');
+      assert.equal(options.headers.Authorization,undefined);
+      assert.equal(options.method,'POST');
+      assert.equal(options.redirect,'error');
+      const payload=JSON.parse(options.body);
+      assert.deepEqual(Object.keys(payload).sort(),['code','codeVerifier']);
+      assert.equal(payload.code,'p'.repeat(43));
+      const authorization=state.calls.findLast(call=>call.route==='/api/sso/authorize');
+      assert.equal(require('node:crypto').createHash('sha256').update(payload.codeVerifier).digest('base64url'),
+        JSON.parse(authorization.body).codeChallenge);
+      return state.scannerScope ? data({scope:state.scannerScope}) : Response.json({}, {status:403});
+    }
+    if (registration.officeEmsSettings && route.startsWith('/api/office-ems/')) {
+      assert.equal(new URL(url).origin,'http://127.0.0.1:8189');
+      assert.equal(options.headers.Authorization,'Bearer actor.office-test.signature');
+      assert.equal(options.redirect,'error');
+      if (state.emsOfficeConflict) return Response.json({},{status:409});
+      if (route.startsWith('/api/office-ems/management/') && options.method==='POST') {
+        return Response.json({data:{id:52,...JSON.parse(options.body)}},{status:201});
+      }
+      if (options.method==='PUT' || options.method==='PATCH' || options.method==='DELETE') return new Response(null,{status:204});
+      if (route.startsWith('/api/office-ems/management/')) return data([{id:52,code:'OFFICE_CUSTOM_QA'}]);
+      return Response.json({canManageScanner:true,checkpoints:[]});
+    }
     if(route==='/api/me/applications'){
+      if(state.legacyIam)return Response.json({}, {status:404});
       if(state.availableApps)return data(state.availableApps);
       if(state.companyId===null||state.companyStatus!=='ACTIVE')return data([]);
       const apps=state.companyId===1?{pms:{clientId:'pms-local',frontendUrl:'http://127.0.0.1:8184',callbackUri:'http://127.0.0.1:8184/api/tagtog/callback'},...(registration.crmEnabled?{crm:{clientId:'crm-local',frontendUrl:'http://127.0.0.1:8188',callbackUri:'http://127.0.0.1:8188/api/tagtog/callback'}}:{}),...(registration.emsEnabled?{ems:{clientId:'ems-local',frontendUrl:'http://127.0.0.1:8190',callbackUri:'http://127.0.0.1:8190/api/tagtog/callback'}}:{})}:(registration.companyInstances||[]).find(company=>company.companyId===state.companyId)?.apps||{};
       return data(Object.entries(apps).filter(([id])=>id==='pms'?state.grant:id==='crm'?state.crmGrant:state.emsGrant).map(([id,app])=>({id,clientId:app.clientId,frontendUrl:app.frontendUrl,redirectUri:app.callbackUri,companyId:state.companyId})));
     }
-    if(/^\/api\/users\/[1-9]\d*$/.test(route))return data({id:Number(route.split('/').at(-1)),status:'ACTIVE',company:{id:state.mappingTargetCompany??1,status:'ACTIVE'}});
+    if (registration.packageAccessPolicy && route === '/api/users' && options.method === 'POST') {
+      const {companyId,packageAccess}=JSON.parse(options.body);
+      state.createdStaff={id:3,company:{id:companyId,status:'ACTIVE'},packageAccess:packageAccess?{...packageAccess,version:1}:null};
+      return data(state.createdStaff);
+    }
+    if (registration.packageAccessPolicy && /^\/api\/users\/\d+\/package-access$/.test(route)) {
+      const targetId=Number(route.split('/')[3]);
+      const {mode,applications,expectedVersion,expectedCompanyId}=JSON.parse(options.body);
+      const row=state.createdStaff;
+      if (row?.id!==targetId||row.packageAccess?.version!==expectedVersion||expectedCompanyId!==row.company.id) {
+        return Response.json({}, {status:409});
+      }
+      row.packageAccess={mode,applications,version:expectedVersion+1};
+      return data(row);
+    }
+    if(/^\/api\/users\/[1-9]\d*$/.test(route))return data({id:Number(route.split('/').at(-1)),email:'another@example.invalid',status:'ACTIVE',platformAdmin:state.resetTargetAdmin===true,company:{id:state.mappingTargetCompany??1,status:'ACTIVE'}});
     if(route==='/api/me/systems')return data([...(state.grant?[{id:1,code:'PMS',name:'PMS'}]:[]),...(state.crmGrant?[{id:2,code:'CRM',name:'CRM'}]:[]),...(state.emsGrant?[{id:3,code:'EVENT_ADMIN',name:'EMS'}]:[])]);
     if(route==='/api/me/permissions')return data([]);
     if(route==='/api/roles')return data([{id:1,code:'SUPER_ADMIN',status:'ACTIVE'}]);
-    if(route==='/api/sso/authorize'){if(state.authorizeBarrier){state.authorizeEntered();await state.authorizeBarrier;}return state.grant?data({code:'one-use-auth-code',expiresIn:60}):Response.json({}, {status:403});}
-    if(route==='/api/sso/logout')return state.logoutFailure?Response.json({}, {status:503}):new Response(null,{status:204});
-    if(route==='/api/auth/logout')return new Response(null,{status:204});
+    if(route==='/api/sso/authorize'){if(state.authorizeBarrier){state.authorizeEntered();await state.authorizeBarrier;}return state.grant?data({code:registration.emsScannerOrigin?'p'.repeat(43):'one-use-auth-code',expiresIn:60}):Response.json({}, {status:403});}
+    if(route==='/api/sso/logout')return state.legacyIam?Response.json({}, {status:404}):state.logoutFailure?Response.json({}, {status:503}):new Response(null,{status:204});
+    if(route==='/api/auth/logout')return state.basicLogoutFailure?Response.json({}, {status:503}):new Response(null,{status:204});
+    if(route==='/api/me/password'||route==='/api/users/2/password'){
+      assert.equal(options.method,'POST');
+      assert.equal(options.headers.Authorization,'Bearer private-access-token');
+      const passwordChange=JSON.parse(options.body);
+      if(passwordChange.currentPassword!=='private-fixture-password')return Response.json({error:{code:'CURRENT_PASSWORD_INVALID',message:'Untrusted upstream text'}},{status:400});
+      return state.passwordUnconfirmed?data({}):new Response(null,{status:204});
+    }
     if(/^\/api\/companies\/[1-9]\d*\/package$/.test(route))return state.packageConflict?Response.json({}, {status:409}):data(state.companyPackage??null);
     return data([]);
   };
@@ -82,68 +166,302 @@ async function fixture(t, options={}){
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>server.close(resolve)));
   const address='http://127.0.0.1:'+server.address().port;
-  const request=(route,options={})=>new Promise((resolve,reject)=>{const req=require('node:http').request(address+route,{method:options.method||'GET',headers:{Host:'127.0.0.1:4180',...(options.headers||{})}},response=>{const chunks=[];response.on('data',chunk=>chunks.push(chunk));response.on('end',()=>{const headers=new Headers();for(const [key,value]of Object.entries(response.headers)){if(value!==undefined)headers.set(key,Array.isArray(value)?value.join(', '):value);}resolve(new Response(Buffer.concat(chunks),{status:response.statusCode,headers}));});});req.on('error',reject);if(options.body)req.write(options.body);req.end();});
-  async function login(){const response=await request('/api/auth/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({email:'test@example.invalid',password:'private-fixture-password'})});assert.equal(response.status,200);const cookie=response.headers.get('set-cookie').split(';')[0];const info=await request('/api/session',{headers:{Cookie:cookie}});return{cookie,session:await info.json(),response};}
+  const request=(route,options={})=>new Promise((resolve,reject)=>{const req=require('node:http').request(address+route,{method:options.method||'GET',headers:{Host:'127.0.0.1:4180',...(options.headers||{})}},response=>{const chunks=[];response.on('data',chunk=>chunks.push(chunk));response.on('end',()=>{const headers=new Headers();for(const [key,value]of Object.entries(response.headers)){if(value!==undefined)headers.set(key,Array.isArray(value)?value.join(', '):value);}resolve(new Response(response.statusCode===204?null:Buffer.concat(chunks),{status:response.statusCode,headers}));});});req.on('error',reject);if(options.body)req.write(options.body);req.end();});
+  async function login(email='test@example.invalid'){const response=await request('/api/auth/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({email,password:'private-fixture-password'})});assert.equal(response.status,200);const cookie=response.headers.get('set-cookie').split(';')[0];const info=await request('/api/session',{headers:{Cookie:cookie}});return{cookie,session:await info.json(),response};}
   return{state,request,login};
 }
 test('anonymous pages redirect and session API rejects; private paths are not served',async t=>{const f=await fixture(t);const home=await f.request('/');assert.equal(home.status,303);assert.match(home.headers.get('location'),/^\/login/);assert.equal((await f.request('/api/session')).status,401);for(const path of['/.local/local-config.json','/.git/config','/server.cjs','/admin.html'])assert.equal((await f.request(path)).status,404);});
 
-test('sync notices enforce authenticated company access, fixed scope and public-file boundaries',async t=>{
- const f=await fixture(t,{companyUser:true,crmEnabled:true,emsEnabled:true});f.state.crmGrant=true;f.state.emsGrant=true;
- assert.equal((await f.request('/api/data-sync/alerts')).status,401);
- const auth=await f.login(),headers={Cookie:auth.cookie};
- const response=await f.request('/api/data-sync/alerts',{headers});assert.equal(response.status,200);
- const value=await response.json();assert.deepEqual(value,{companyId:1,userId:1,available:false,total:0,items:[]});
- assert.match(response.headers.get('cache-control'),/no-store/);
- for(const query of ['?companyId=2','?userId=2','?projectId=101','?x=1&x=2'])assert.equal((await f.request('/api/data-sync/alerts'+query,{headers})).status,400);
- assert.equal((await f.request('/api/data-sync/alerts',{method:'DELETE',headers})).status,405);
- for(const file of ['/background-alerts.cjs','/background-queue.cjs','/.local/runtime/worker.json'])assert.equal((await f.request(file,{headers})).status,404);
- assert.equal((await f.request('/sync-alerts-ui.js',{headers})).status,200);
- f.state.crmGrant=false;assert.equal((await f.request('/api/data-sync/alerts',{headers})).status,403);
- f.state.active=false;assert.equal((await f.request('/api/data-sync/alerts',{headers})).status,401);
+test('first EMS admin picker and grant intersect the EMS roster with active staff of the selected office',async t=>{
+  const f=await fixture(t,{emsEnabled:true,officeEmsSettings:[{companyId:1,clientSecret:'local-only-mock-credential-0000000'}]});
+  const member={id:3,fullName:'Joseph',email:'joseph@example.test',company:{id:1,status:'ACTIVE'},status:'ACTIVE'};
+  f.state.firstAdminRoster=[member,{...member,id:4,status:'INACTIVE'},{...member,id:5,company:{id:2,status:'ACTIVE'}},
+    {...member,id:6,packageAccess:{mode:'RESTRICTED',applications:['CRM']}},{...member,id:7,actorType:'SERVICE'}];
+  f.state.companyPackage={active:true,applications:['EMS']};
+  const route='/api/admin/companies/1/first-super-admin';
+  const {cookie,session}=await f.login();
+  const read=()=>f.request(route,{headers:{Cookie:cookie}});
+  const write=(subject,csrf=session.csrfToken)=>f.request(route,{method:'PUT',headers:{
+    Cookie:cookie,Origin:origin,'X-CSRF-Token':csrf,'Content-Type':'application/json'},body:JSON.stringify({subject})});
+  const joseph={id:3,name:member.fullName,email:member.email};
+  assert.deepEqual(await (await read()).json(),{companyId:1,configured:false,managers:[],candidates:[joseph]});
+  for(const id of ['4','5','6','7']) assert.equal((await write(id)).status,422);
+  assert.equal((await write('3','invalid')).status,403);
+  assert.equal((await write(3)).status,400);
+  assert.equal(f.state.firstAdminSubject,undefined);
+  assert.deepEqual(await (await write('3')).json(),{companyId:1,subject:'3',assigned:true});
+  assert.deepEqual(await (await read()).json(),{companyId:1,configured:true,managers:[joseph],candidates:[]});
+  f.state.companyPackage.active=false;
+  assert.equal((await write('3')).status,409);
+  f.state.companyId=1;
+  f.state.officeAdmin=true;
+  assert.equal((await read()).status,403);
+  assert.equal((await write('3')).status,403);
 });
 
-test('unassigned platform administrators cannot read personal workflow notices',async t=>{
- const f=await fixture(t),auth=await f.login();assert.equal((await f.request('/api/data-sync/alerts',{headers:{Cookie:auth.cookie}})).status,403);
+test('office EMS scanner settings delegate with PKCE only for the office roster and permitted assignments',async t=>{
+  const f=await fixture(t,{companyUser:true,officeStaff:true,emsEnabled:true,officeEmsSettings:[{companyId:1,clientSecret:'local-only-mock-credential-0000000'}]});
+  f.state.officeAdmin=true;
+  f.state.nativeEmsAdmin=true;
+  f.state.emsGrant=true;
+  f.state.officeUsers=[{id:1,status:'ACTIVE',officeAdmin:true},{id:3,status:'ACTIVE'},{id:4,status:'ACTIVE',officeAdmin:true},
+    {id:5,status:'ACTIVE',packageAccess:{mode:'RESTRICTED',applications:['PMS']}},{id:6,status:'INACTIVE'}];
+  const {cookie,session}=await f.login(), base='/api/office/staff/';
+  const read=id=>f.request(base+id+'/ems-settings',{headers:{Cookie:cookie}});
+  const edit=(id,target,body,csrf=session.csrfToken)=>f.request(base+id+'/ems-'+target,{method:'PUT',
+    headers:{Cookie:cookie,Origin:origin,'X-CSRF-Token':csrf,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  assert.equal(session.officeEmsSettingsEnabled,true);
+  const settings=await read(3);
+  assert.equal(settings.status,200);
+  assert.deepEqual(await settings.json(),{canManageScanner:true,checkpoints:[]});
+  assert.equal((await edit(3,'role',{roleCode:'WORKSPACE_READER'})).status,404);
+  assert.equal((await edit(1,'checkpoints/12',{assigned:true})).status,200);
+  const delivered=f.state.calls.filter(call=>call.route.startsWith('/api/office-ems/')).map(({route,method})=>[route,method]);
+  assert.deepEqual(delivered,[['/api/office-ems/staff/3','GET'],['/api/office-ems/staff/1/checkpoints/12','PUT']]);
+  for(const id of [4,5,6,99]) assert.equal((await read(id)).status,403);
+  assert.equal((await edit(3,'checkpoints/12',{assigned:true},'bad')).status,403);
+  assert.equal((await edit(3,'checkpoints/12',{assigned:'true'})).status,400);
+  f.state.emsGrant=false;
+  assert.equal((await read(3)).status,403);
+  assert.equal(f.state.calls.filter(call=>call.route==='/api/sso/token').length,3);
+  f.state.emsGrant=true;
+  f.state.emsOfficeConflict=true;
+  assert.equal((await edit(3,'checkpoints/12',{assigned:true})).status,409);
 });
-test('login requires same-origin and never returns upstream credentials',async t=>{const f=await fixture(t,{companyUser:true});assert.equal((await f.request('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,403);const auth=await f.login();const body=JSON.stringify(auth.session);assert.doesNotMatch(body,/private-access-token|private-refresh-token/);assert.match(auth.response.headers.get('set-cookie'),/HttpOnly/);assert.match(auth.response.headers.get('set-cookie'),/SameSite=Lax/);assert.equal(auth.session.apps[0].launchUrl,'http://127.0.0.1:4180/launch/pms');});
-test('fresh system grants determine visible apps and inactive users lose session',async t=>{const f=await fixture(t,{companyUser:true});const auth=await f.login();f.state.grant=false;assert.deepEqual((await(await f.request('/api/session',{headers:{Cookie:auth.cookie}})).json()).apps,[]);f.state.active=false;assert.equal((await f.request('/api/session',{headers:{Cookie:auth.cookie}})).status,401);f.state.active=true;assert.equal((await f.request('/api/session',{headers:{Cookie:auth.cookie}})).status,401);});
-test('admin API checks fresh current roles on every request',async t=>{const f=await fixture(t);const auth=await f.login();assert.equal((await f.request('/api/admin/users',{headers:{Cookie:auth.cookie}})).status,200);f.state.admin=false;assert.equal((await f.request('/api/admin/users',{headers:{Cookie:auth.cookie}})).status,403);});
 
-test('company directory and membership changes keep administrator, origin and CSRF checks', async t => {
-  const f=await fixture(t);const auth=await f.login();
-  const headers={Cookie:auth.cookie,Origin:origin,'Content-Type':'application/json','X-CSRF-Token':auth.session.csrfToken};
-  assert.equal((await f.request('/api/admin/companies',{headers})).status,200);
-  assert.equal((await f.request('/api/admin/companies',{method:'POST',headers:{...headers,'X-CSRF-Token':''},body:JSON.stringify({code:'OFFICE_A',name:'Office A'})})).status,403);
-  assert.equal((await f.request('/api/admin/users/2/company',{method:'PUT',headers:{...headers,Origin:'https://foreign.invalid'},body:'{"companyId":3}'})).status,403);
-  assert.equal((await f.request('/api/admin/companies',{method:'POST',headers,body:JSON.stringify({code:'OFFICE_A',name:'Office A',status:'ACTIVE'})})).status,200);
-  assert.equal((await f.request('/api/admin/companies/3',{method:'PUT',headers,body:JSON.stringify({code:'OFFICE_A',name:'Office A updated',status:'ACTIVE'})})).status,200);
-  assert.equal((await f.request('/api/admin/users/2/company',{method:'PUT',headers,body:'{"companyId":3}'})).status,200);
-  const assignment=f.state.calls.find(call=>call.route==='/api/users/2/company');
-  assert.equal(assignment.origin,'http://127.0.0.1:8181');assert.deepEqual(JSON.parse(assignment.body),{companyId:3});
-  assert.equal((await f.request('/api/admin/users/2/company',{method:'PUT',headers,body:'{"companyId":null}'})).status,200);
-  assert.equal((await f.request('/api/admin/companies/3/users/2',{headers})).status,404);
-  f.state.admin=false;
-  assert.equal((await f.request('/api/admin/companies',{headers})).status,403);
-  assert.equal((await f.request('/api/admin/users/2/company',{method:'PUT',headers,body:'{"companyId":3}'})).status,403);
+test('office EMS management delegates original role APIs and preserves their response contract',async t=>{
+  const f=await fixture(t,{companyUser:true,officeStaff:true,emsEnabled:true,officeEmsSettings:[{companyId:1,clientSecret:'local-only-mock-credential-0000000'}]});
+  f.state.nativeEmsAdmin=true;
+  f.state.emsGrant=true;
+  const {cookie,session}=await f.login(), prefix='/api/office/ems-admin';
+  const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'};
+  const routes=[
+    ['GET','/roles'],['GET','/roles/52'],['GET','/roles/52/systems'],['GET','/roles/52/permissions'],['GET','/users'],
+    ['POST','/roles',{code:'OFFICE_CUSTOM_QA',name:'QA Custom'}],['PUT','/roles/52',{name:'Updated'}],
+    ['PUT','/roles/52/systems',{systemIds:[1]}],['PUT','/roles/52/permissions',{permissions:[]}],
+    ['PUT','/users/3/roles',{roleIds:[52]}],['DELETE','/roles/52'],
+    ['PUT','/users/3',{fullName:'Nama staf EMS'}],
+    ['PATCH','/users/3/status',{status:'INACTIVE'}],['PATCH','/users/3/status',{status:'ACTIVE'}],['DELETE','/users/3'],
+    ['GET','/registry/systems'],['GET','/registry/systems/12'],['GET','/registry/systems/12/features'],
+    ['POST','/registry/systems',{code:'QA',name:'Uji'}],['PUT','/registry/systems/12',{name:'Updated'}],
+    ['PATCH','/registry/systems/12/status',{status:'ENABLED'}],
+    ['POST','/registry/systems/12/features',{code:'qa',name:'QA',actionSet:['view']}],
+    ['PUT','/registry/features/3',{name:'QA',actionSet:['view']}],['DELETE','/registry/features/3'],['DELETE','/registry/systems/12'],
+  ];
+  for (const [method,route,data] of routes) {
+    const response=await f.request(prefix+route,{method,headers,body:data?JSON.stringify(data):undefined});
+    const expectedStatus={GET:200,POST:201,PUT:204,PATCH:204,DELETE:204}[method];
+    assert.equal(response.status,expectedStatus,method+' '+route);
+    if (method==='GET') assert.deepEqual(await response.json(),{data:[{id:52,code:'OFFICE_CUSTOM_QA'}],error:null});
+    if (method==='POST') assert.deepEqual(await response.json(),{data:{id:52,...data},error:null});
+  }
+  const delivered=f.state.calls.filter(call=>call.route.startsWith('/api/office-ems/management/'));
+  assert.equal(f.state.calls.some(call=>/^\/api\/(?:office\/staff|users)(?:\/|$)/.test(call.route)),false,
+    'Member actions never mutate the central office directory');
+  assert.deepEqual(delivered.map(({route,method,body})=>[method,route,body&&JSON.parse(body)]),
+    routes.map(([method,route,body])=>[method,'/api/office-ems/management'+route,body]));
 });
+
+test('the mounted EMS office console uses credentialed CORS and a session-bound scoped CSRF token',async t=>{
+  const emsOrigin='http://127.0.0.1:8190', otherOffice='http://127.0.0.1:8290';
+  const f=await fixture(t,{companyUser:true,officeStaff:true,emsEnabled:true,officeEmsUnifiedNavigation:true,
+    companyInstances:[{companyId:2,apps:{ems:{clientId:'ems-other-office',baseUrl:'http://127.0.0.1:8289',
+      frontendUrl:otherOffice,callbackUri:otherOffice+'/api/tagtog/callback'}}}],
+    officeEmsSettings:[{companyId:1,clientSecret:'local-only-mock-credential-0000000'},
+      {companyId:2,clientSecret:'local-only-mock-credential-0000001'}]});
+  f.state.officeAdmin=true;
+  f.state.nativeEmsAdmin=true;
+  f.state.emsGrant=true;
+  const {cookie,session}=await f.login(), prefix='/api/office/ems-admin';
+  const portalSession=await f.request(prefix+'/session',{headers:{Cookie:cookie}});
+  assert.equal(portalSession.status,200);
+  assert.deepEqual(await portalSession.json(),{csrfToken:session.csrfToken,userId:1,companyId:1,canCreateUser:true});
+  const fromEms={Cookie:cookie,Origin:emsOrigin};
+  const probe=await f.request(prefix+'/session',{headers:fromEms});
+  assert.equal(probe.status,200);
+  assert.equal(probe.headers.get('Access-Control-Allow-Origin'),emsOrigin);
+  assert.equal(probe.headers.get('Access-Control-Allow-Credentials'),'true');
+  assert.equal(probe.headers.get('Vary'),'Origin');
+  const bootstrap=await probe.json();
+  assert.deepEqual(Object.keys(bootstrap).sort(),['canCreateUser','companyId','csrfToken','userId']);
+  assert.equal(bootstrap.companyId,1);
+  assert.equal(bootstrap.userId,1);
+  assert.match(bootstrap.csrfToken,/^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(bootstrap.csrfToken,session.csrfToken);
+  for(const unauthorizedOrigin of [otherOffice,'http://127.0.0.1:8189','https://unrelated.invalid','null']) {
+    const denied=await f.request(prefix+'/session',{headers:{Cookie:cookie,Origin:unauthorizedOrigin}});
+    assert.equal(denied.status,403);
+    assert.equal(denied.headers.has('Access-Control-Allow-Origin'),false);
+  }
+  assert.equal((await f.request(prefix+'/session',{headers:{Origin:emsOrigin}})).status,401);
+  const deniedOutside=await f.request('/api/session',{headers:fromEms});
+  assert.equal(deniedOutside.headers.has('Access-Control-Allow-Origin'),false);
+  assert.equal((await f.request(prefix+'/roles',{headers:fromEms})).status,403);
+  const read=await f.request(prefix+'/roles',{headers:{...fromEms,'X-CSRF-Token':bootstrap.csrfToken}});
+  assert.equal(read.status,200);
+  assert.equal(read.headers.get('Access-Control-Allow-Origin'),emsOrigin);
+  const write=(csrfToken,Origin=emsOrigin)=>f.request(prefix+'/users/3/roles',{method:'PUT',
+    headers:{Cookie:cookie,Origin,'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:'{"roleIds":[52]}'});
+  assert.equal((await write(session.csrfToken)).status,403);
+  assert.equal((await write(bootstrap.csrfToken,origin)).status,403);
+  const saved=await write(bootstrap.csrfToken);
+  assert.equal(saved.status,204);
+  assert.equal(saved.headers.get('Access-Control-Allow-Origin'),emsOrigin);
+  assert.equal((await write(session.csrfToken,origin)).status,204);
+  for (const [route,method,input] of [
+    ['/users/3','PUT',{fullName:'Updated'}],['/users/3/status','PATCH',{status:'INACTIVE'}],['/users/3','DELETE'],
+  ]) {
+    const action=(Origin,csrf)=>f.request(prefix+route,{method,headers:{Cookie:cookie,Origin,
+      'Content-Type':'application/json','X-CSRF-Token':csrf},body:input&&JSON.stringify(input)});
+    assert.equal((await action(otherOffice,bootstrap.csrfToken)).status,403);
+    assert.equal((await action(emsOrigin,session.csrfToken)).status,403);
+    assert.equal((await action(emsOrigin,bootstrap.csrfToken)).status,204);
+  }
+  f.state.emsGrant=false;
+  assert.equal((await f.request(prefix+'/session',{headers:fromEms})).status,403);
+  assert.equal((await write(bootstrap.csrfToken)).status,403);
+  f.state.emsGrant=true;
+  f.state.nativeEmsAdmin=false;
+  assert.equal((await f.request(prefix+'/session',{headers:fromEms})).status,403);
+});
+
+test('only a native EMS super administrator in this office can open management and change staff there',async t=>{
+  const f=await fixture(t,{companyUser:true,officeStaff:true,emsEnabled:true,officeEmsUnifiedNavigation:true,
+    officeEmsSettings:[{companyId:1,clientSecret:'local-only-mock-credential-0000000'}]});
+  f.state.emsGrant=true;
+  f.state.nativeEmsAdmin=true;
+  const {cookie,session}=await f.login(), prefix='/api/office/ems-admin';
+  const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'};
+  const create=()=>f.request(prefix+'/users',{method:'POST',headers,body:JSON.stringify({
+    email:'native-only@example.test',fullName:'Fixture',password:'fixture-only',roleIds:[]})});
+  const direct=()=>f.request('/office/ems/admin/roles/52/access',{headers});
+  assert.equal(session.officeEmsRoleAdminEnabled,true);
+  assert.match((await direct()).headers.get('Location'),/^http:\/\/127\.0\.0\.1:8190\/api\/tagtog\/start/);
+  assert.equal((await (await f.request(prefix+'/session',{headers})).json()).canCreateUser,false);
+  assert.equal((await f.request('/api/office/staff',{headers})).status,403);
+  assert.equal((await create()).status,403);
+  assert.equal(f.state.calls.some(call=>call.route==='/api/office/staff'&&call.method==='POST'),false);
+  f.state.officeAdmin=true;
+  for (const invalid of [{subject:'9'},{companyId:2},{scope:'CLIENT'},{canManageEms:'true'},{canManageEms:false}]) {
+    f.state.emsRights=invalid;
+    assert.equal((await direct()).headers.get('Location'),'/');
+    assert.equal((await f.request(prefix+'/session',{headers})).status,403);
+    assert.equal((await f.request(prefix+'/roles',{headers})).status,403);
+    assert.equal((await create()).status,403);
+  }
+  assert.equal((await (await f.request('/api/session',{headers})).json()).officeEmsRoleAdminEnabled,false);
+  assert.equal((await f.request('/api/office/staff',{headers})).status,200);
+  assert.equal(f.state.calls.some(call=>call.route==='/api/office/staff'&&call.method==='POST'),false);
+  f.state.emsRightsStatus=401;
+  assert.equal((await f.request(prefix+'/session',{headers})).status,403);
+  assert.equal((await f.request(prefix+'/users',{headers})).status,403);
+  assert.equal((await f.request('/api/session',{headers})).status,200);
+  assert.equal((await f.request(prefix+'/session')).status,401);
+  f.state.active=false;
+  assert.equal((await f.request(prefix+'/session',{headers})).status,401);
+  const frontend='http://127.0.0.1:8190';
+  const relay=await fixture(t,{companyUser:true,officeStaff:true,emsEnabled:true,officeEmsUnifiedNavigation:true,
+    cloneLaunchOnly:true,emsBaseUrl:frontend,emsFrontendUrl:frontend,
+    officeEmsSettings:[{companyId:1,clientSecret:'local-only-mock-credential-0000000'}]});
+  relay.state.emsGrant=true;
+  relay.state.nativeEmsAdmin=true;
+  assert.equal((await relay.login()).session.officeEmsRoleAdminEnabled,true);
+  assert.ok(relay.state.calls.some(call=>call.origin===frontend&&call.route==='/api/office-ems/management/capabilities'));
+  assert.ok(!relay.state.calls.some(call=>call.route==='/api/me/tagtog-access'));
+});
+
+test('EMS office CORS preflight is opt-in and only advertises allowed endpoints, methods and headers',async t=>{
+  const emsOrigin='http://127.0.0.1:8190';
+  const options={companyUser:true,officeStaff:true,emsEnabled:true,
+    officeEmsSettings:[{companyId:1,clientSecret:'local-only-mock-credential-0000000'}]};
+  const f=await fixture(t,{...options,officeEmsUnifiedNavigation:true});
+  const disabled=await fixture(t,options);
+  const prefix='/api/office/ems-admin';
+  const preflight=(fixture,route,method='PUT',extra={})=>fixture.request(route,{method:'OPTIONS',headers:{
+    Origin:emsOrigin,'Access-Control-Request-Method':method,'Access-Control-Request-Headers':'content-type, x-csrf-token',...extra}});
+  const accepted=await preflight(f,prefix+'/roles/52/permissions');
+  assert.equal(accepted.status,204);
+  assert.equal(accepted.headers.get('Access-Control-Allow-Origin'),emsOrigin);
+  assert.equal(accepted.headers.get('Access-Control-Allow-Credentials'),'true');
+  assert.equal(accepted.headers.get('Access-Control-Allow-Methods'),'PUT');
+  assert.equal(accepted.headers.get('Access-Control-Allow-Headers'),'content-type, x-csrf-token');
+  assert.equal(accepted.headers.get('Vary'),'Origin, Access-Control-Request-Method, Access-Control-Request-Headers');
+  assert.equal((await preflight(f,prefix+'/session','GET')).status,204);
+  assert.equal((await preflight(f,prefix+'/users','POST')).status,204);
+  for (const [route,method] of [['/users/3','PUT'],['/users/3/status','PATCH'],['/users/3','DELETE']]) {
+    assert.equal((await preflight(f,prefix+route,method)).status,204);
+  }
+  for(const [route,method,extra] of [
+    [prefix+'/roles/52/permissions','DELETE'],[prefix+'/session','PUT'],[prefix+'/users','PATCH'],
+    [prefix+'/users/52/status','DELETE'],[prefix+'/users/52','PATCH'],[prefix+'/roles/52?company=2','PUT'],[prefix+'/roles/052','PUT'],
+    [prefix+'/roles','POST',{Origin:'https://unrelated.invalid'}],
+    [prefix+'/roles','POST',{'Access-Control-Request-Headers':'x-tagtog-company'}],
+  ]) {
+    const denied=await preflight(f,route,method,extra);
+    assert.ok([403,404,405].includes(denied.status),method+' '+route+' -> '+denied.status);
+    assert.equal(denied.headers.has('Access-Control-Allow-Origin'),false);
+  }
+  const unrelated=await preflight(f,'/api/office/staff/3/status');
+  assert.equal(unrelated.status,401);
+  assert.equal(unrelated.headers.has('Access-Control-Allow-Origin'),false);
+  const notEnabled=await preflight(disabled,prefix+'/roles','POST');
+  assert.equal(notEnabled.status,403);
+  assert.equal(notEnabled.headers.has('Access-Control-Allow-Origin'),false);
+  assert.deepEqual(f.state.calls,[]);
+  assert.deepEqual(disabled.state.calls,[]);
+});
+
+test('office EMS management blocks unauthorised callers, unlisted routes and invalid writes before native access',async t=>{
+  const f=await fixture(t,{companyUser:true,officeStaff:true,emsEnabled:true,officeEmsSettings:[{companyId:1,clientSecret:'local-only-mock-credential-0000000'}]});
+  f.state.emsGrant=true;
+  const {cookie,session}=await f.login(), prefix='/api/office/ems-admin';
+  const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'};
+  assert.equal((await f.request(prefix+'/roles')).status,401);
+  assert.equal((await f.request(prefix+'/roles',{headers})).status,403);
+  f.state.officeAdmin=true;
+  f.state.emsGrant=false;
+  assert.equal((await f.request(prefix+'/roles',{headers})).status,403);
+  f.state.emsGrant=true;
+  const previousTokens=f.state.calls.filter(call=>call.route==='/api/sso/token').length;
+  for (const [method,route,status] of [
+    ['GET','/roles?companyId=2',404],['GET','/roles/052',404],['GET','/roles/%35%32',404],
+    ['GET','/users/3/roles',405],['POST','/users',400],['PUT','/users/3',400],['DELETE','/roles/52/systems',405],
+  ]) assert.equal((await f.request(prefix+route,{method,headers})).status,status,method+' '+route);
+  for (const [method,route,input] of [
+    ['PUT','/users/3',{fullName:'  '}],['PUT','/users/3',{fullName:'A'.repeat(161)}],
+    ['PUT','/users/3',{fullName:'Nama staf',email:'change@example.test'}],
+    ['PATCH','/users/3/status',{status:'INACTIVE',companyId:2}],['PATCH','/users/3/status',{status:'deleted'}],
+    ['DELETE','/users/3',{companyId:2}],
+  ]) {
+    const body=JSON.stringify(input);
+    assert.equal((await f.request(prefix+route,{method,headers:{...headers,'Content-Length':Buffer.byteLength(body)},body})).status,400);
+  }
+  const body=JSON.stringify({roleIds:[52]});
+  for (const invalid of [{Origin:'https://unrelated.invalid'},{'X-CSRF-Token':'invalid'}]) {
+    assert.equal((await f.request(prefix+'/users/3/roles',{method:'PUT',headers:{...headers,...invalid},body})).status,403);
+  }
+  const oversized=JSON.stringify({description:'x'.repeat(32*1024)});
+  assert.equal((await f.request(prefix+'/roles',{method:'POST',headers:{...headers,'Content-Length':oversized.length},body:oversized})).status,413);
+  assert.equal(f.state.calls.filter(call=>call.route==='/api/sso/token').length,previousTokens);
+  f.state.emsOfficeTokenUserId=6;
+  assert.equal((await f.request(prefix+'/roles',{headers})).status,502);
+  assert.equal(f.state.calls.some(call=>call.route.startsWith('/api/office-ems/management/')),false);
+});
+
 test('office staff routes accept a live office admin and enforce exact request bodies',async t=>{
-  const f=await fixture(t,{companyUser:true,officeOwnerOnCreate:true});
+  const f=await fixture(t,{companyUser:true,officeStaff:true});
   const {cookie,session}=await f.login();
   const directory='/api/office/staff';
   const read=route=>f.request(route,{headers:{Cookie:cookie}});
   const edit=(route,method,body,csrf=session.csrfToken)=>f.request(route,{method,
     headers:{Cookie:cookie,Origin:origin,'X-CSRF-Token':csrf,'Content-Type':'application/json'},
     body:JSON.stringify(body)});
+  assert.equal(session.officeStaffEnabled,true);
   assert.equal(session.officeAdmin,false);
   assert.equal((await f.request(directory)).status,401);
   assert.equal((await read(directory)).status,403);
-  assert.equal((await read('/office')).headers.get('location'),'/');
   f.state.officeAdmin=true;
   assert.equal((await (await read('/api/session')).json()).officeAdmin,true);
-  const page=await read('/office');
-  assert.equal(page.status,200);
-  assert.match(await page.text(),/Pengguna Kantor/);
   assert.equal((await read('/api/admin/users')).status,403);
   assert.equal((await read('/api/admin/office-admins/3')).status,403);
   assert.equal((await read(directory+'?companyId=99')).status,400);
@@ -170,7 +488,7 @@ test('office staff routes accept a live office admin and enforce exact request b
 });
 
 test('office staff creation sends exactly the chosen office package access in the create request',async t=>{
-  const f=await fixture(t,{companyUser:true,officeOwnerOnCreate:true});
+  const f=await fixture(t,{companyUser:true,officeStaff:true,nativePermissionOwner:'application'});
   f.state.officeAdmin=true;
   const {cookie,session}=await f.login();
   const path='/api/office/staff';
@@ -198,7 +516,7 @@ test('office staff creation sends exactly the chosen office package access in th
 
 test('staff cap is set through the IAM by a platform administrator and errors remain actionable',async t=>{
   const route='/api/admin/companies/1/staff-creation';
-  const admin=await fixture(t,{officeOwnerOnCreate:true});
+  const admin=await fixture(t,{officeStaff:true});
   const platform=await admin.login();
   const headers={Cookie:platform.cookie,Origin:origin,'X-CSRF-Token':platform.session.csrfToken,'Content-Type':'application/json'};
   assert.equal(platform.session.officeStaffCreationSettings,true);
@@ -210,7 +528,7 @@ test('staff cap is set through the IAM by a platform administrator and errors re
   assert.deepEqual(await (await update({limit:null})).json(),{limit:null,used:0,remaining:null});
   assert.equal(admin.state.calls.filter(call=>call.route==='/api/companies/1/staff-creation').length,3);
 
-  const office=await fixture(t,{companyUser:true,officeOwnerOnCreate:true});
+  const office=await fixture(t,{companyUser:true,officeStaff:true});
   office.state.officeAdmin=true;
   office.state.supportsPackageAccessOnCreate=true;
   office.state.staffCreation={limit:1,used:1,remaining:0};
@@ -227,10 +545,11 @@ test('staff cap is set through the IAM by a platform administrator and errors re
 
 test('office admin appointment is kept behind platform authorization and binds the selected office',async t=>{
   const path='/api/admin/office-admins/3';
-  const f=await fixture(t,{officeOwnerOnCreate:true});
+  const f=await fixture(t,{officeStaff:true});
   const {cookie,session}=await f.login();
   const grant=body=>f.request(path,{method:'PUT',headers:{Cookie:cookie,Origin:origin,
     'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  assert.equal(session.officeStaffEnabled,true);
   assert.equal((await f.request('/api/office/staff',{headers:{Cookie:cookie}})).status,403);
   assert.deepEqual(await (await f.request(path,{headers:{Cookie:cookie}})).json(),{enabled:false});
   assert.equal((await grant({enabled:true})).status,400);
@@ -240,6 +559,306 @@ test('office admin appointment is kept behind platform authorization and binds t
   assert.deepEqual(putCalls.map(call=>JSON.parse(call.body)),[{enabled:true,expectedCompanyId:1}]);
 });
 
+test('a self-service password change targets only the current session identity',async t=>{
+  const f=await fixture(t),first=await f.login(),second=await f.login();
+  assert.equal(first.session.canChangePassword,true);
+  const path='/api/me/password';
+  const body={currentPassword:'private-fixture-password',newPassword:'new-fixture-password'};
+  const submit=(passwords=body,headers={},destination=path)=>f.request(destination,{method:'POST',
+    headers:{Cookie:first.cookie,Origin:origin,'X-CSRF-Token':first.session.csrfToken,'Content-Type':'application/json',...headers},
+    body:JSON.stringify(passwords)});
+  assert.equal((await submit(body,{Cookie:''})).status,401);
+  assert.equal((await submit(body,{'X-CSRF-Token':''})).status,403);
+  assert.equal((await submit(body,{Origin:'http://127.0.0.1:4189'})).status,403);
+  assert.equal((await submit(body,{},'/api/admin/me/password')).status,404);
+  assert.equal((await submit({...body,userId:2})).status,400);
+  assert.equal((await submit(body,{},path+'?userId=2')).status,400);
+  assert.equal((await submit({...body,newPassword:body.currentPassword})).status,400);
+  assert.equal((await submit({...body,newPassword:'😀'.repeat(19)})).status,400);
+  assert.equal(f.state.calls.filter(call=>call.route==='/api/me/password').length,0);
+  const invalid=await submit({...body,currentPassword:'wrong-fixture-password'});
+  assert.equal(invalid.status,400);
+  assert.deepEqual(await invalid.json(),{error:{message:'Password saat ini salah.',code:'CURRENT_PASSWORD_INVALID'}});
+  assert.equal((await f.request('/api/session',{headers:{Cookie:second.cookie}})).status,200);
+
+  f.state.passwordUnconfirmed=true;
+  assert.equal((await submit()).status,502);
+  assert.equal((await f.request('/api/session',{headers:{Cookie:first.cookie}})).status,200);
+  f.state.passwordUnconfirmed=false;
+  const changed=await submit();
+  assert.equal(changed.status,200);
+  assert.deepEqual(await changed.json(),{passwordChanged:true});
+  assert.match(changed.headers.get('set-cookie'),/tagtog_session=;.*Max-Age=0/);
+  for(const session of[first,second])assert.equal((await f.request('/api/session',{headers:{Cookie:session.cookie}})).status,401);
+  assert.equal(f.state.calls.filter(call=>call.route==='/api/me/password').length,3);
+});
+
+test('a platform administrator can change a user password while only the user loses portal sessions',async t=>{
+  const f=await fixture(t,{otherMember:true});
+  const admin=await f.login();
+  const target=await f.login('another@example.invalid');
+  const secondTargetSession=await f.login('another@example.invalid');
+  assert.equal(target.session.isAdmin,false);
+  const path='/api/admin/users/2/password';
+  const body={currentPassword:'private-fixture-password',newPassword:'replacement-fixture-password'};
+  const submit=(session=admin,overrides={},fields=body,url=path)=>f.request(url,{method:'POST',headers:{
+    Cookie:session.cookie,Origin:origin,'X-CSRF-Token':session.session.csrfToken,'Content-Type':'application/json',...overrides
+  },body:JSON.stringify(fields)});
+  const authStatus=async({cookie})=>(await f.request('/api/session',{headers:{Cookie:cookie}})).status;
+  assert.equal((await submit(admin,{Cookie:''})).status,401);
+  assert.equal((await submit(target)).status,403);
+  assert.equal((await submit(admin,{'X-CSRF-Token':''})).status,403);
+  assert.equal((await submit(admin,{Origin:'http://127.0.0.1:4189'})).status,403);
+  assert.equal((await submit(admin,{},body,'/api/admin/users/1/password')).status,403);
+  assert.equal((await submit(admin,{},body,path+'?target=3')).status,400);
+  assert.equal((await submit(admin,{},{...body,userId:3})).status,400);
+  f.state.resetTargetAdmin=true;
+  assert.equal((await submit()).status,403);
+  f.state.resetTargetAdmin=false;
+  const passwordCalls=()=>f.state.calls.filter(call=>call.route==='/api/users/2/password');
+  assert.equal(passwordCalls().length,0);
+
+  const invalid=await submit(admin,{},{...body,currentPassword:'wrong-fixture-password'});
+  assert.equal(invalid.status,400);
+  assert.deepEqual(await invalid.json(),{error:{message:'Password saat ini salah.',code:'CURRENT_PASSWORD_INVALID'}});
+  f.state.passwordUnconfirmed=true;
+  assert.equal((await submit()).status,502);
+  assert.equal(await authStatus(target),200);
+  f.state.passwordUnconfirmed=false;
+
+  const response=await submit();
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{passwordChanged:true});
+  assert.equal(response.headers.get('set-cookie'),null);
+  assert.equal(await authStatus(admin),200);
+  assert.equal(await authStatus(target),401);
+  assert.equal(await authStatus(secondTargetSession),401);
+  assert.equal(passwordCalls().length,3);
+  assert.deepEqual(JSON.parse(passwordCalls().at(-1).body),body);
+});
+
+test('admin password changes never write to an account routed to legacy IAM',async t=>{
+  const fs=require('node:fs/promises');
+  const path=require('node:path');
+  const directory=await fs.mkdtemp(path.join(require('node:os').tmpdir(),'tagtog-reset-'));
+  t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+  const accountsFile=path.join(directory,'modern.json');
+  await fs.writeFile(accountsFile,JSON.stringify(['test@example.invalid']),{mode:0o600});
+  const f=await fixture(t,{legacyIamBaseUrl:'http://127.0.0.1:8191',modernIamAccountsFile:accountsFile});
+  const admin=await f.login();
+  const response=await f.request('/api/admin/users/2/password',{method:'POST',headers:{
+    Cookie:admin.cookie,Origin:origin,'X-CSRF-Token':admin.session.csrfToken,'Content-Type':'application/json'
+  },body:JSON.stringify({currentPassword:'private-fixture-password',newPassword:'replacement-fixture-password'})});
+  assert.equal(response.status,409);
+  assert.equal(f.state.calls.some(call=>call.route==='/api/users/2/password'),false);
+  assert.equal(f.state.calls.some(call=>call.origin==='http://127.0.0.1:8191'),false);
+});
+
+test('a company member rotates their own password and preserves a different account session',async t=>{
+  const f=await fixture(t,{companyUser:true,otherMember:true}),auth=await f.login(),other=await f.login('another@example.invalid');
+  assert.equal(auth.session.canChangePassword,true);
+  assert.equal(auth.session.isAdmin,false);
+  assert.equal(other.session.user.id,2);
+  const response=await f.request('/api/me/password',{method:'POST',headers:{
+    Cookie:auth.cookie,Origin:origin,'X-CSRF-Token':auth.session.csrfToken,'Content-Type':'application/json'
+  },body:JSON.stringify({currentPassword:'private-fixture-password',newPassword:'new-fixture-password'})});
+  assert.equal(response.status,200);
+  assert.equal((await f.request('/api/session',{headers:{Cookie:auth.cookie}})).status,401);
+  assert.equal((await f.request('/api/session',{headers:{Cookie:other.cookie}})).status,200);
+  assert.equal(f.state.calls.filter(call=>call.route==='/api/me/password').length,1);
+});
+
+test('failed current-password verification is throttled separately from sign-in',async t=>{
+  const f=await fixture(t),auth=await f.login();
+  const submit=()=>f.request('/api/me/password',{method:'POST',headers:{
+    Cookie:auth.cookie,Origin:origin,'X-CSRF-Token':auth.session.csrfToken,'Content-Type':'application/json'
+  },body:JSON.stringify({currentPassword:'wrong-fixture-password',newPassword:'new-fixture-password'})});
+  for(let i=0;i<5;i++)assert.equal((await submit()).status,400);
+  assert.equal((await submit()).status,429);
+  assert.equal(f.state.calls.filter(call=>call.route==='/api/me/password').length,5);
+  assert.equal((await f.login()).session.canChangePassword,true);
+});
+
+test('sync notices enforce authenticated company access, fixed scope and public-file boundaries',async t=>{
+ const f=await fixture(t,{companyUser:true,crmEnabled:true,emsEnabled:true});f.state.crmGrant=true;f.state.emsGrant=true;
+ assert.equal((await f.request('/api/data-sync/alerts')).status,401);
+ const auth=await f.login(),headers={Cookie:auth.cookie};
+ const response=await f.request('/api/data-sync/alerts',{headers});assert.equal(response.status,200);
+ const value=await response.json();assert.deepEqual(value,{companyId:1,userId:1,available:false,total:0,items:[]});
+ assert.match(response.headers.get('cache-control'),/no-store/);
+ for(const query of ['?companyId=2','?userId=2','?projectId=101','?x=1&x=2'])assert.equal((await f.request('/api/data-sync/alerts'+query,{headers})).status,400);
+ assert.equal((await f.request('/api/data-sync/alerts',{method:'DELETE',headers})).status,405);
+ for(const file of ['/background-alerts.cjs','/background-queue.cjs','/.local/runtime/worker.json'])assert.equal((await f.request(file,{headers})).status,404);
+ assert.equal((await f.request('/sync-alerts-ui.js',{headers})).status,200);
+ f.state.crmGrant=false;assert.equal((await f.request('/api/data-sync/alerts',{headers})).status,403);
+ f.state.active=false;assert.equal((await f.request('/api/data-sync/alerts',{headers})).status,401);
+});
+
+test('unassigned platform administrators cannot read personal workflow notices',async t=>{
+ const f=await fixture(t),auth=await f.login();assert.equal((await f.request('/api/data-sync/alerts',{headers:{Cookie:auth.cookie}})).status,403);
+});
+test('login requires same-origin and never returns upstream credentials',async t=>{const f=await fixture(t,{companyUser:true});assert.equal((await f.request('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,403);const auth=await f.login();const body=JSON.stringify(auth.session);assert.doesNotMatch(body,/private-access-token|private-refresh-token/);assert.match(auth.response.headers.get('set-cookie'),/HttpOnly/);assert.match(auth.response.headers.get('set-cookie'),/SameSite=Lax/);assert.equal(auth.session.apps[0].launchUrl,'http://127.0.0.1:4180/launch/pms');});
+test('fresh system grants determine visible apps and inactive users lose session',async t=>{const f=await fixture(t,{companyUser:true});const auth=await f.login();f.state.grant=false;assert.deepEqual((await(await f.request('/api/session',{headers:{Cookie:auth.cookie}})).json()).apps,[]);f.state.active=false;assert.equal((await f.request('/api/session',{headers:{Cookie:auth.cookie}})).status,401);f.state.active=true;assert.equal((await f.request('/api/session',{headers:{Cookie:auth.cookie}})).status,401);});
+test('login-only mode closes disabled app routes even when IAM grants them', async t => {
+  const f = await fixture(t, { companyUser: true, pmsEnabled: false, crmEnabled: false, emsEnabled: false });
+  f.state.availableApps = [
+    { id: 'pms', clientId: 'pms-local', frontendUrl: 'http://127.0.0.1:8184' },
+    { id: 'crm', clientId: 'crm-local', frontendUrl: 'http://127.0.0.1:8188' },
+    { id: 'ems', clientId: 'ems-local', frontendUrl: 'http://127.0.0.1:8190' }
+  ].map(app => ({ ...app, companyId: 1, redirectUri: app.frontendUrl + '/api/tagtog/callback' }));
+  const auth = await f.login();
+  const headers = { Cookie: auth.cookie };
+  assert.equal(auth.session.user.company.id, 1);
+  assert.deepEqual(auth.session.apps, []);
+  assert.equal(auth.session.hasWorkspaceApplications, false);
+  assert.equal(auth.session.dataSync.available, false);
+  assert.equal((await f.request('/', { headers })).status, 200);
+
+  for (const app of f.state.availableApps) {
+    const launch = await f.request('/launch/' + app.id, { headers });
+    assert.equal(launch.status, 403);
+    assert.equal(launch.headers.get('location'), null);
+    const query = new URLSearchParams({
+      client_id: app.clientId, redirect_uri: app.redirectUri, code_challenge: 'a'.repeat(43),
+      code_challenge_method: 'S256', state: 'b'.repeat(43)
+    });
+    const authorize = await f.request('/sso/authorize?' + query, { headers });
+    assert.equal(authorize.status, 400);
+    assert.equal(authorize.headers.get('location'), null);
+  }
+  assert(f.state.calls.every(call => call.origin === 'http://127.0.0.1:8181'));
+  assert(!f.state.calls.some(call => ['/api/me/applications', '/api/sso/authorize'].includes(call.route)));
+
+  f.state.legacyIam = true;
+  async function signOut() {
+    const legacyAuth = await f.login();
+    assert.deepEqual(legacyAuth.session.apps, []);
+    const result = await f.request('/api/auth/logout', { method: 'POST', headers: {
+      Cookie: legacyAuth.cookie, Origin: origin, 'X-CSRF-Token': legacyAuth.session.csrfToken
+    } });
+    assert.match(result.headers.get('set-cookie'), /Max-Age=0/);
+    assert.equal((await f.request('/api/session', { headers: { Cookie: legacyAuth.cookie } })).status, 401);
+    return result;
+  }
+  assert.equal((await signOut()).status, 200);
+  f.state.basicLogoutFailure = true;
+  const failed = await signOut();
+  assert.equal(failed.status, 503);
+  assert.match(await failed.text(), /IAM sign-out could not be confirmed/);
+  const calls = f.state.calls.filter(call => call.route === '/api/auth/logout');
+  assert.equal(calls.length, 2);
+  assert(calls.every(call => JSON.parse(call.body).refreshToken === 'private-refresh-token'));
+  assert(!f.state.calls.some(call => ['/api/me/applications', '/api/sso/logout'].includes(call.route)));
+});
+test('admin API checks fresh current roles on every request',async t=>{const f=await fixture(t);const auth=await f.login();assert.equal((await f.request('/api/admin/users',{headers:{Cookie:auth.cookie}})).status,200);f.state.admin=false;assert.equal((await f.request('/api/admin/users',{headers:{Cookie:auth.cookie}})).status,403);});
+
+test('imported directory mappings are readable only by a modern admin',async t=>{
+  const fs=require('node:fs/promises');
+  const path=require('node:path');
+  const directory=await fs.mkdtemp(path.join(require('node:os').tmpdir(),'tagtog-directory-mappings-'));
+  const mappingsFile=path.join(directory,'mappings.json');
+  const accountsFile=path.join(directory,'accounts.json');
+  t.after(async()=>{
+    await Promise.all([fs.rm(mappingsFile,{force:true}),fs.rm(accountsFile,{force:true})]);
+    await fs.rmdir(directory);
+  });
+  const rows=[{companyId:1,subject:27,application:'CRM'},{companyId:1,subject:27,application:'PMS'}];
+  await fs.writeFile(mappingsFile,JSON.stringify(rows),{mode:0o600});
+  await fs.writeFile(accountsFile,JSON.stringify(['test@example.invalid']),{mode:0o600});
+  const f=await fixture(t,{directoryApplicationMappingsFile:mappingsFile,
+    legacyIamBaseUrl:'http://127.0.0.1:8191',modernIamAccountsFile:accountsFile,otherMember:true});
+  const route='/api/admin/user-application-mappings';
+  assert.equal((await f.request(route)).status,401);
+
+  const admin=await f.login();
+  const headers={Cookie:admin.cookie};
+  const response=await f.request(route,{headers});
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await response.json(),rows);
+  assert.equal((await f.request(route+'?subject=27',{headers})).status,400);
+  assert.equal((await f.request(route,{method:'PUT',headers:{...headers,Origin:origin,
+    'X-CSRF-Token':admin.session.csrfToken}})).status,405);
+
+  const legacy=await f.login('another@example.invalid');
+  assert.equal((await f.request(route,{headers:{Cookie:legacy.cookie}})).status,403);
+  f.state.admin=false;
+  assert.equal((await f.request(route,{headers})).status,403);
+});
+
+test('invalid private directory mappings fail without disclosing file details',async t=>{
+  const fs=require('node:fs/promises');
+  const path=require('node:path');
+  const directory=await fs.mkdtemp(path.join(require('node:os').tmpdir(),'tagtog-invalid-directory-mappings-'));
+  const file=path.join(directory,'mappings.json');
+  t.after(async()=>{
+    await fs.rm(file,{force:true});
+    await fs.rmdir(directory);
+  });
+  const f=await fixture(t,{directoryApplicationMappingsFile:file});
+  const admin=await f.login();
+  const read=()=>f.request('/api/admin/user-application-mappings',{headers:{Cookie:admin.cookie}});
+  async function assertUnavailable() {
+    const result=await read();
+    assert.equal(result.status,503);
+    assert.deepEqual(await result.json(),{error:{message:'Daftar tautan aplikasi belum tersedia.'}});
+  }
+  await assertUnavailable();
+  const valid={companyId:1,subject:5,application:'PMS'};
+  const invalid=[{records:[valid]},[valid,valid],[{...valid,companyId:0}],
+    [{...valid,subject:'5'}],[{...valid,application:'UNKNOWN'}],[{...valid,privateValue:'omit'}]];
+  for(const input of invalid){
+    await fs.writeFile(file,JSON.stringify(input),{mode:0o600});
+    await assertUnavailable();
+  }
+  if(process.platform!=='win32'){
+    await fs.writeFile(file,JSON.stringify([valid]));
+    await fs.chmod(file,0o644);
+    await assertUnavailable();
+  }
+});
+
+test('new company staff follow the package by default and restrictions are scoped, versioned admin updates',async t=>{
+  const f=await fixture(t,{packageAccessPolicy:true});
+  const {cookie,session}=await f.login();
+  assert.equal(session.packageAccessPolicy,true);
+  const headers={Cookie:cookie,Origin:origin,'Content-Type':'application/json','X-CSRF-Token':session.csrfToken};
+  const create={companyId:1,fullName:'New Staff',email:'staff@example.invalid',password:'fixture-staff-password',roleIds:[]};
+  const created=await f.request('/api/admin/users',{method:'POST',headers,body:JSON.stringify(create)});
+  assert.equal(created.status,200);
+  assert.deepEqual((await created.json()).packageAccess,{mode:'FOLLOW_PACKAGE',applications:[],version:1});
+  const next={mode:'RESTRICTED',applications:['PMS'],expectedVersion:1,expectedCompanyId:1};
+  const update=(id,body=next,changes={})=>f.request('/api/admin/users/'+id+'/package-access',{
+    method:'PUT',headers:{...headers,...changes},body:JSON.stringify(body),
+  });
+  assert.equal((await update(2)).status,409);
+  assert.equal((await update(3,next,{'X-CSRF-Token':''})).status,403);
+  assert.equal((await update(3,{...next,expectedCompanyId:2})).status,409);
+  assert.equal((await update(3,{...next,applications:['PMS','PMS']})).status,400);
+  const restricted=await update(3);
+  assert.equal(restricted.status,200);
+  assert.deepEqual((await restricted.json()).packageAccess,{mode:'RESTRICTED',applications:['PMS'],version:2});
+  assert.equal((await update(3)).status,409);
+  assert.equal((await update(3,{...next,applications:[],expectedVersion:2})).status,200);
+});
+
+test('company directory and membership changes keep administrator, origin and CSRF checks', async t => {
+  const f=await fixture(t);const auth=await f.login();
+  const headers={Cookie:auth.cookie,Origin:origin,'Content-Type':'application/json','X-CSRF-Token':auth.session.csrfToken};
+  assert.equal((await f.request('/api/admin/companies',{headers})).status,200);
+  assert.equal((await f.request('/api/admin/companies',{method:'POST',headers:{...headers,'X-CSRF-Token':''},body:JSON.stringify({code:'OFFICE_A',name:'Office A'})})).status,403);
+  assert.equal((await f.request('/api/admin/users/2/company',{method:'PUT',headers:{...headers,Origin:'https://foreign.invalid'},body:'{"companyId":3}'})).status,403);
+  assert.equal((await f.request('/api/admin/companies',{method:'POST',headers,body:JSON.stringify({code:'OFFICE_A',name:'Office A',status:'ACTIVE'})})).status,200);
+  assert.equal((await f.request('/api/admin/companies/3',{method:'PUT',headers,body:JSON.stringify({code:'OFFICE_A',name:'Office A updated',status:'ACTIVE'})})).status,200);
+  assert.equal((await f.request('/api/admin/users/2/company',{method:'PUT',headers,body:'{"companyId":3}'})).status,200);
+  const assignment=f.state.calls.find(call=>call.route==='/api/users/2/company');
+  assert.equal(assignment.origin,'http://127.0.0.1:8181');assert.deepEqual(JSON.parse(assignment.body),{companyId:3});
+  assert.equal((await f.request('/api/admin/users/2/company',{method:'PUT',headers,body:'{"companyId":null}'})).status,200);
+  assert.equal((await f.request('/api/admin/companies/3/users/2',{headers})).status,404);
+  f.state.admin=false;
+  assert.equal((await f.request('/api/admin/companies',{headers})).status,403);
+  assert.equal((await f.request('/api/admin/users/2/company',{method:'PUT',headers,body:'{"companyId":3}'})).status,403);
+});
 test('creates a company with its owner in one IAM request, without leaking credential fields',async t=>{
   const route='/api/admin/companies/with-owner';
   const endpoint='/api/companies/with-owner';
@@ -275,19 +894,6 @@ test('creates a company with its owner in one IAM request, without leaking crede
   f.state.admin=false;
   assert.equal((await create()).status,403);
 });
-test('office tools stay disabled for an IAM without office management support',async t=>{
-  const f=await fixture(t);
-  const {cookie,session}=await f.login();
-  const headers={Cookie:cookie,Origin:origin,'Content-Type':'application/json','X-CSRF-Token':session.csrfToken};
-  assert.equal(session.officeOwnerOnCreate,false);
-  assert.equal((await f.request('/office',{headers})).status,404);
-  assert.equal((await f.request('/api/office/staff',{headers})).status,404);
-  assert.equal((await f.request('/api/admin/companies/with-owner',{method:'POST',headers,body:'{}'})).status,404);
-  assert.equal((await f.request('/api/admin/companies/1/staff-creation',{headers})).status,404);
-  assert.equal((await f.request('/api/admin/office-admins/3',{headers})).status,404);
-  assert.equal(f.state.calls.some(call=>call.route.startsWith('/api/office/') || call.route.endsWith('/staff-creation') || call.route.endsWith('/with-owner')),false);
-});
-
 test('admin mutations require origin and CSRF, including malformed unicode tokens',async t=>{const f=await fixture(t);const auth=await f.login();const headers={Cookie:auth.cookie,Origin:origin,'Content-Type':'application/json'};assert.equal((await f.request('/api/admin/roles',{method:'POST',headers,body:'{}'})).status,403);assert.equal((await f.request('/api/admin/roles',{method:'POST',headers:{...headers,'X-CSRF-Token':'é'.repeat(43)},body:'{}'})).status,403);assert.equal((await f.request('/api/admin/roles',{method:'POST',headers:{...headers,'X-CSRF-Token':auth.session.csrfToken},body:'{}'})).status,200);});
 
 test('company package proxy preserves null, optimistic version and administrator boundaries',async t=>{
@@ -317,6 +923,23 @@ test('logout revokes central workspace sessions and invalidates local cookie',as
 test('upstream logout failure still clears local session and reports partial failure',async t=>{const f=await fixture(t);const auth=await f.login();f.state.logoutFailure=true;const result=await f.request('/api/auth/logout',{method:'POST',headers:{Cookie:auth.cookie,Origin:origin,'X-CSRF-Token':auth.session.csrfToken}});assert.equal(result.status,503);assert.match(result.headers.get('set-cookie'),/Max-Age=0/);assert.equal((await f.request('/api/session',{headers:{Cookie:auth.cookie}})).status,401);});
 test('an IAM outage cannot prevent local sign-out',async t=>{const f=await fixture(t);const auth=await f.login();f.state.offline=true;const result=await f.request('/api/auth/logout',{method:'POST',headers:{Cookie:auth.cookie,Origin:origin,'X-CSRF-Token':auth.session.csrfToken}});assert.equal(result.status,503);assert.match(result.headers.get('set-cookie'),/Max-Age=0/);f.state.offline=false;assert.equal((await f.request('/api/session',{headers:{Cookie:auth.cookie}})).status,401);});
 test('account switches require an explicit global sign-out',async t=>{const f=await fixture(t);const auth=await f.login();assert.equal((await f.request('/login',{headers:{Cookie:auth.cookie}})).status,303);assert.equal((await f.request('/api/auth/login',{method:'POST',headers:{Cookie:auth.cookie,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({email:'other@example.invalid',password:'password'})})).status,409);});
+test('sign-in rejects admin page destinations for members but retains them for administrators', async t => {
+  for (const companyUser of [true,false]) {
+    const f=await fixture(t,{companyUser});
+    const target='/admin/ai-quota?view=settings';
+    const auth=await f.request('/api/auth/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
+      body:JSON.stringify({email:'test@example.invalid',password:'private-fixture-password',returnTo:target})});
+    assert.equal(auth.status,200);
+    const expected=companyUser?'/':target;
+    assert.equal((await auth.json()).returnTo,expected);
+    const headers={Cookie:auth.headers.get('set-cookie').split(';')[0]};
+    const alreadySignedIn=await f.request('/login?returnTo='+encodeURIComponent(target),{headers});
+    assert.equal(alreadySignedIn.status,303);
+    assert.equal(alreadySignedIn.headers.get('location'),expected);
+    assert.equal((await f.request('/admin/ai-quota',{headers})).status,companyUser?303:200);
+    assert.equal((await f.request('/api/admin/users',{headers})).status,companyUser?403:200);
+  }
+});
 test('returnTo remains a local URL',()=>{for(const value of['https://evil.invalid','//evil.invalid','/\\evil.invalid','/\nfoo'])assert.equal(safeReturnTo(value),'/');assert.equal(safeReturnTo('/admin'),'/admin');});
 
 test('CRM launches only with an active IAM grant and enabled client',async t=>{
@@ -372,6 +995,36 @@ test('all three applications have independent exact callbacks and fresh EMS acce
   assert(!(await(await f.request('/api/session',{headers:{Cookie:auth.cookie}})).json()).apps.some(app=>app.id==='ems'));
 });
 
+test('a native scanner-only scope replaces the organizer card and opens the separate scanner origin', async t => {
+  const scannerOrigin='http://127.0.0.1:8191';
+  const f=await fixture(t,{companyUser:true,emsEnabled:true,emsScannerOrigin:scannerOrigin,
+    officeEmsSettings:[{companyId:1,clientSecret:'local-only-mock-credential-0000000'}]});
+  f.state.emsGrant=true;
+  f.state.scannerScope='SCANNER';
+  const staff=await f.login();
+  const headers={Cookie:staff.cookie};
+  assert.deepEqual(staff.session.apps.map(app=>app.id).sort(),['ems-scanner','pms']);
+  assert.equal(staff.session.officeEmsRoleAdminEnabled,false);
+  assert.equal(staff.session.apps.find(app=>app.id==='ems-scanner').launchUrl,origin+'/launch/ems-scanner');
+  for (const route of ['/launch/ems-scanner','/launch/ems']) {
+    const result=await f.request(route,{headers});
+    assert.equal(result.status,303);
+    assert.equal(result.headers.get('location'),scannerOrigin+'/');
+  }
+  f.state.scannerScope='WORKSPACE';
+  f.state.nativeEmsAdmin=true;
+  const mixed=await(await f.request('/api/session',{headers})).json();
+  assert.deepEqual(mixed.apps.map(app=>app.id).sort(),['ems','pms']);
+  assert.equal((await f.request('/launch/ems',{headers})).headers.get('location'),'http://127.0.0.1:8190/api/tagtog/start');
+  assert.equal((await f.request('/launch/ems-scanner',{headers})).status,403);
+  f.state.emsGrant=false;
+  const probes=f.state.calls.filter(call=>call.route==='/api/tagtog/scanner-access').length;
+  assert.equal((await f.request('/launch/ems-scanner',{headers})).status,403);
+  assert.equal(f.state.calls.filter(call=>call.route==='/api/tagtog/scanner-access').length,probes);
+  assert.throws(()=>createPortalServer({companyId:1,emsEnabled:true,emsScannerOrigin:'http://127.0.0.1:8190'}),
+    /Scanner origin must be separate/);
+});
+
 test('EMS stays disabled until configured and duplicate client identifiers fail closed', async t => {
   const f=await fixture(t);const auth=await f.login();
   const q=new URLSearchParams({client_id:'ems-local',redirect_uri:'http://127.0.0.1:8190/api/tagtog/callback',code_challenge:'e'.repeat(43),code_challenge_method:'S256',state:'f'.repeat(43)});
@@ -385,9 +1038,50 @@ test('global logout entry asks for confirmation and GET never revokes a session'
   assert.equal((await f.request('/logout')).status,303);
   const auth=await f.login();const before=f.state.calls.filter(call=>call.route.includes('logout')).length;
   const page=await f.request('/logout',{headers:{Cookie:auth.cookie}});
-  assert.equal(page.status,200);assert.match(await page.text(),/Keluar dari semua aplikasi/);
+  assert.equal(page.status,200);assert.match(await page.text(),/id="logout-submit"[^>]*disabled/);
+  assert.equal(auth.session.hasWorkspaceApplications, true);
   assert.equal(f.state.calls.filter(call=>call.route.includes('logout')).length,before);
   assert.equal((await f.request('/api/session',{headers:{Cookie:auth.cookie}})).status,200);
+});
+
+test('logout confirmation and progress describe the configured session scope', async () => {
+  const source = await require('node:fs/promises').readFile(require.resolve('../logout.js'), 'utf8');
+  for (const hasWorkspaceApplications of [false, true]) {
+    let submit;
+    let resolveLogout;
+    const nodes = new Map(['logout-form', 'logout-submit', 'logout-status', 'logout-error',
+      'signout-title', 'logout-intro', 'logout-eyebrow'].map(id => ['#' + id, {}]));
+    nodes.get('#logout-submit').disabled = true;
+    nodes.get('#logout-form').addEventListener = (type, listener) => {
+      assert.equal(type, 'submit');
+      submit = listener;
+    };
+    const redirects = [];
+    const completion = new Promise(resolve => { resolveLogout = resolve; });
+    require('node:vm').runInNewContext(source, {
+      AbortSignal, document: { querySelector: selector => nodes.get(selector) },
+      location: { replace: url => redirects.push(url) },
+      fetch: (route, options) => {
+        if (route === '/api/session') {
+          return Promise.resolve(Response.json({ csrfToken: 'test-csrf', user: { fullName: 'Test' }, hasWorkspaceApplications }));
+        }
+        assert.equal(route, '/api/auth/logout');
+        assert.equal(options.headers['X-CSRF-Token'], 'test-csrf');
+        return completion;
+      }
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nodes.get('#logout-submit').disabled, false);
+    assert.equal(nodes.get('#logout-submit').textContent, hasWorkspaceApplications ? 'Keluar dari semua aplikasi' : 'Keluar dari TAGTOG');
+    assert.equal(nodes.get('#signout-title').textContent, hasWorkspaceApplications ? 'Sign out everywhere?' : 'Sign out of TAGTOG?');
+    assert.equal(nodes.get('#logout-intro').textContent.includes('CRM'), hasWorkspaceApplications);
+    const signedOut = submit({ preventDefault() {} });
+    assert.equal(nodes.get('#logout-status').textContent.includes('all workspaces'), hasWorkspaceApplications);
+    assert.equal(nodes.get('#logout-submit').disabled, true);
+    resolveLogout(Response.json({ signedOut: true }));
+    await signedOut;
+    assert.deepEqual(redirects, ['/login']);
+  }
 });
 
 test('global logout invalidates every portal session for this identity', async t => {

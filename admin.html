@@ -5,13 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
   <meta name="referrer" content="no-referrer">
-  <title>Company, Users & Access — TAGTOG</title>
+  <title>Kantor &amp; Pengguna — TAGTOG</title>
   <link rel="icon" href="/assets/tagtog-symbol.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="admin.css">
+  <link rel="stylesheet" href="/admin.css?v=tagtog-admin-3">
   <link rel="preload" href="/assets/inter-variable.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/dm-sans-latin-700.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/theme.css">
-  <script defer src="admin.js"></script>
+  <script defer src="/profile-password.js"></script>
+  <script defer src="/account-menu.js?v=tagtog-admin-1"></script>
+  <script defer src="/admin.js?v=tagtog-admin-3"></script>
   <script defer src="/portal-shell.js"></script>
 </head>
 <body class="admin-page">
@@ -22,40 +24,83 @@
       <a class="nav-item" href="/"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9"/></svg><span>Home</span></a>
       <a class="nav-item" href="/#applications"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/></svg><span>Applications</span></a>
       <p class="nav-label workspace-label">WORKSPACE</p>
-      <a class="nav-item active" href="/admin" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3m3-14a3 3 0 0 1 0 6m1 3a5 5 0 0 1 2 4"/></svg><span>Team members</span></a>
-      <a class="nav-item" href="/admin/ai-quota"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z"/></svg><span>AI & Kuota</span></a>
+      <a id="admin-access-nav" class="nav-item" href="/admin"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3m3-14a3 3 0 0 1 0 6m1 3a5 5 0 0 1 2 4"/></svg><span>Kantor &amp; Pengguna</span></a>
+      <a id="platform-admin-nav" class="nav-item" href="/admin/platform-admins" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-3 7-9V6l-7-3-7 3v7c0 6 7 9 7 9Z"/><path d="m9 12 2 2 4-4"/></svg><span>Admin TAGTOG</span></a>
+      <a id="admin-ai-quota-nav" class="nav-item" href="/admin/ai-quota" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z"/></svg><span>AI & Kuota</span></a>
     </nav>
     <div class="sidebar-bottom"><span class="workspace-presence" aria-hidden="true"></span><p>Administrasi workspace</p></div>
   </aside>
   <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
 
   <div class="workspace">
-    <header class="topbar"><a class="brand brand-official" href="/" aria-label="TAGTOG home"><img class="brand-wordmark" src="/assets/tagtog-logo.svg" width="184" height="40" alt="TAGTOG — Technology, Operations, Growth"><img class="brand-symbol" src="/assets/tagtog-symbol.svg" width="32" height="25" alt="" aria-hidden="true"></a><button class="icon-button mobile-menu" type="button" data-shell-menu aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div class="topbar-tools"><span class="portal-breadcrumb">Workspace <span aria-hidden="true">/</span> <strong>Company & Access</strong></span><div id="admin-profile" class="admin-profile"></div></div></header>
+    <header class="topbar"><a class="brand brand-official" href="/" aria-label="TAGTOG home"><img class="brand-wordmark" src="/assets/tagtog-logo.svg" width="184" height="40" alt="TAGTOG — Technology, Operations, Growth"><img class="brand-symbol" src="/assets/tagtog-symbol.svg" width="32" height="25" alt="" aria-hidden="true"></a><button class="icon-button mobile-menu" type="button" data-shell-menu aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div class="topbar-tools"><span class="portal-breadcrumb">Workspace <span aria-hidden="true">/</span> <strong>Kantor &amp; Pengguna</strong></span><div class="account-control"></div></div></header>
     <main id="main" tabindex="-1">
-      <div class="page-intro"><p class="eyebrow">ACCESS ADMINISTRATION</p><h1>Company & Access</h1><p>Atur kantor, akun, akses masuk aplikasi, dan masa aktif paket. Role serta izin tindakan dikelola di masing-masing CRM, PMS, dan EMS.</p></div>
+      <div class="page-intro"><p class="eyebrow">ACCESS ADMINISTRATION</p><h1>Kantor &amp; Pengguna</h1><p>Atur kantor, akun, akses masuk aplikasi, dan masa aktif paket. <span id="admin-permission-intro">Role serta izin tindakan dikelola di masing-masing CRM, PMS, dan EMS.</span></p></div>
       <div id="page-message" class="message" role="status" aria-live="polite" hidden></div>
       <div id="loading-state" class="loading" role="status">Checking administrator access…</div>
       <div id="admin-content" hidden>
+        <div class="admin-navigation" id="admin-tab-navigation">
         <nav class="admin-tabs" role="tablist" aria-label="Access sections">
           <button id="companies-tab" type="button" role="tab" aria-selected="true" aria-controls="companies-panel" data-tab="companies">Company<span>Kantor, anggota, dan paket</span></button>
-          <button id="users-tab" type="button" role="tab" aria-selected="false" aria-controls="users-panel" data-tab="users" tabindex="-1">Users<span>Akun dan kelompok akses</span></button>
-          <button id="roles-tab" type="button" role="tab" aria-selected="false" aria-controls="roles-panel" data-tab="roles" tabindex="-1">Akses aplikasi<span>Izin masuk CRM, PMS, dan EMS</span></button>
+          <button id="users-tab" type="button" role="tab" aria-selected="false" aria-controls="users-panel" data-tab="users" tabindex="-1">Pengguna<span>Anggota dan akses aplikasi</span></button>
+          <button id="roles-tab" type="button" role="tab" aria-selected="false" aria-controls="roles-panel" data-tab="roles" tabindex="-1">Kelompok akses TAGTOG<span>Aplikasi yang bisa dibuka per kelompok</span></button>
           <button id="links-tab" type="button" role="tab" aria-selected="false" aria-controls="links-panel" data-tab="links" tabindex="-1">Application account links<span>PMS & CRM identity mapping</span></button>
         </nav>
+        </div>
         <section id="companies-panel" role="tabpanel" aria-labelledby="companies-tab">
-          <div class="section-heading"><div><h2>Company</h2><p id="company-count">Kantor dan anggota</p></div><button class="primary-button" type="button" data-action="create-company">+ Tambah company</button></div>
-          <div id="company-summary" class="company-summary" aria-label="Ringkasan company"></div>
-          <div class="toolbar"><label class="search-field"><span class="sr-only">Cari company</span><input id="company-search" type="search" placeholder="Cari nama atau kode kantor" autocomplete="off"></label><button class="secondary-button" type="button" data-action="refresh-companies">Refresh</button></div>
-          <div id="companies-table" class="table-wrap"></div>
+          <div class="section-heading"><div class="company-heading"><h2>Company</h2><p id="company-count"></p></div><button class="primary-button" type="button" data-action="create-company">+ Tambah company</button></div>
+          <div class="toolbar company-toolbar"><label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span class="sr-only">Cari company</span><input id="company-search" type="search" placeholder="Cari nama atau kode kantor" autocomplete="off"></label><p id="company-summary" class="company-summary"></p><button class="secondary-button" type="button" data-action="refresh-companies">Refresh</button></div>
+          <div id="companies-table"></div>
+          <nav id="companies-pagination" class="list-pagination" aria-label="Halaman daftar company" hidden></nav>
         </section>
         <section id="users-panel" role="tabpanel" aria-labelledby="users-tab" hidden>
-          <div class="section-heading"><div><h2>Central accounts</h2><p id="user-count">IAM users</p></div><button class="primary-button" type="button" data-action="create-user">+ Create user</button></div>
-          <div class="toolbar user-toolbar"><label class="search-field"><span class="sr-only">Search users</span><input id="user-search" type="search" placeholder="Search by name, email, or company" autocomplete="off"></label><label class="company-filter"><span class="sr-only">Filter company</span><select id="user-company-filter"><option value="all">Semua company</option></select></label><button class="secondary-button" type="button" data-action="refresh-users">Refresh</button></div>
-          <div id="users-table" class="table-wrap"></div>
+          <div id="user-directory-views" class="user-directory-views" role="group" aria-label="Tampilan pengguna" hidden>
+            <button type="button" data-user-view="all" aria-pressed="true">Semua</button>
+            <button type="button" data-user-view="pms" aria-pressed="false">PMS</button>
+            <button type="button" data-user-view="crm" aria-pressed="false">CRM</button>
+            <button type="button" data-user-view="ems" aria-pressed="false">EMS</button>
+          </div>
+          <div class="section-heading user-directory-heading">
+            <div><h2 id="user-directory-title">Pengguna</h2><p id="user-directory-description">Kelola akun dan akses aplikasi untuk setiap kantor.</p></div>
+            <button class="primary-button" type="button" data-action="create-user">+ Tambah akun</button>
+          </div>
+          <div class="user-directory-card">
+            <div id="native-roster-header" class="native-roster-header" hidden></div>
+            <div class="user-directory-tools">
+              <div class="toolbar user-toolbar">
+                <label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span class="sr-only">Cari pengguna</span><input id="user-search" type="search" placeholder="Cari nama, username, atau email" maxlength="120" autocomplete="off"></label>
+                <label class="user-filter company-filter"><span class="sr-only">Filter kantor</span><select id="user-company-filter"><option value="all">Semua kantor</option></select></label>
+                <button class="secondary-button" type="button" data-action="refresh-users">Muat ulang</button>
+              </div>
+              <div class="user-directory-filter-row">
+                <div id="user-directory-filters" class="user-directory-filters" role="group" aria-label="Filter tambahan" hidden>
+                  <label class="user-filter"><span class="sr-only">Filter peran</span><select id="user-role-filter"><option value="all">Semua peran</option></select></label>
+                  <label class="user-filter"><span class="sr-only">Filter status</span><select id="user-status-filter"><option value="all">Semua status</option></select></label>
+                </div>
+                <fieldset id="user-app-filters" class="user-app-filters">
+                  <legend>Aplikasi terpetakan</legend>
+                  <div class="user-app-options">
+                    <label><input name="application" type="checkbox" value="PMS"> PMS</label>
+                    <label><input name="application" type="checkbox" value="EMS"> EMS</label>
+                    <label><input name="application" type="checkbox" value="CRM"> CRM</label>
+                  </div>
+                </fieldset>
+                <p id="user-count" class="user-directory-count" aria-live="polite"></p>
+              </div>
+            </div>
+            <div id="users-table"></div>
+            <nav id="users-pagination" class="list-pagination user-directory-pagination" aria-label="Halaman daftar akun" hidden></nav>
+          </div>
+        </section>
+        <section id="platform-admins-panel" aria-labelledby="platform-admins-title" hidden>
+          <div class="section-heading"><h2 id="platform-admins-title">Akun admin</h2><button class="primary-button" type="button" data-action="create-platform-admin">Tambah admin</button></div>
+          <div id="platform-admins-list" aria-live="polite"></div>
+          <nav id="platform-admins-pagination" class="list-pagination" aria-label="Halaman daftar admin TAGTOG" hidden></nav>
         </section>
         <section id="roles-panel" role="tabpanel" aria-labelledby="roles-tab" hidden>
-          <div class="section-heading"><div><h2>Akses masuk aplikasi</h2><p>Pilih aplikasi untuk kelompok akun. Hak mengelola data mengikuti role di masing-masing aplikasi.</p></div><button class="primary-button" type="button" data-action="create-role">+ Buat kelompok akses</button></div>
+          <div class="section-heading"><div><h2>Kelompok akses TAGTOG</h2><p id="application-access-intro">Pilih aplikasi yang boleh dibuka oleh anggota setiap kelompok.</p></div><button class="primary-button" type="button" data-action="create-role">+ Buat kelompok akses</button></div>
           <div id="roles-list" class="role-grid"></div>
+          <nav id="roles-pagination" class="list-pagination" aria-label="Halaman daftar kelompok akses" hidden></nav>
         </section>
         <section id="links-panel" role="tabpanel" aria-labelledby="links-tab" hidden>
           <div class="section-heading"><div><h2>Application account links</h2><p>Connect a central identity to the correct existing application account.</p></div><button class="secondary-button" type="button" data-action="refresh-links">Refresh</button></div>
@@ -64,12 +109,13 @@
           <div class="notice"><strong>Link accounts explicitly.</strong> Select both records yourself. Email addresses are shown for reference; accounts are never linked by matching email.</div>
           <div id="mapping-form"></div>
           <div id="links-table" class="table-wrap"></div>
+          <nav id="links-pagination" class="list-pagination" aria-label="Halaman daftar tautan aplikasi" hidden></nav>
         </section>
       </div>
-      <footer>KIM Communication <span>TAGTOG · Access administration</span></footer>
+      <footer>TAGTOG <span>Access administration</span></footer>
     </main>
   </div>
 
-  <dialog id="admin-dialog" aria-labelledby="dialog-title"><button class="dialog-close" type="button" data-action="close-dialog" aria-label="Close dialog">×</button><div id="dialog-content"></div></dialog>
+  <dialog id="admin-dialog" aria-labelledby="dialog-title"><button class="dialog-close" type="button" data-action="close-dialog" aria-label="Tutup dialog">×</button><div id="dialog-content"></div></dialog>
 </body>
 </html>
