@@ -88,6 +88,19 @@ export function openDirectoryStore(database, tenant, candidates) {
     SELECT directory_company_id AS id, display_name AS displayName, display_name_version AS version
       FROM directory_companies WHERE tenant_key = ? AND directory_company_id = ?
   `)
+  const searchCompanyReferences = db.prepare(`
+    SELECT c.directory_company_id AS id, c.display_name AS displayName
+      FROM directory_companies AS c
+     WHERE c.tenant_key = ? AND NOT EXISTS (
+       SELECT 1 FROM json_each(?) AS term
+        WHERE instr(lower(c.display_name), lower(term.value)) = 0 AND NOT EXISTS (
+          SELECT 1 FROM company_source_links AS l
+           WHERE l.tenant_key = c.tenant_key AND l.directory_company_id = c.directory_company_id
+             AND instr(lower(l.original_name), lower(term.value)) > 0
+        )
+     )
+     ORDER BY c.display_name COLLATE NOCASE, c.directory_company_id LIMIT ?
+  `)
   const updateName = db.prepare(`
     UPDATE directory_companies
        SET display_name = ?, display_name_version = display_name_version + 1
@@ -133,6 +146,10 @@ export function openDirectoryStore(database, tenant, candidates) {
   return {
     list: () => listRows.all(tenant).map(enrich),
     browse,
+    searchCompanyReferences: (query, limit) => {
+      const terms = query ? query.split(/\s+/) : []
+      return searchCompanyReferences.all(tenant, JSON.stringify(terms), limit)
+    },
     getProfile: id => {
       const row = getCompany.get(tenant, id)
       return row ? enrich(row) : null

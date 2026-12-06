@@ -28,4 +28,18 @@ PostgreSQL memulihkan arsip saat volume project pertama kali dibuat. Perubahan b
 2. Buka **Direktori Perusahaan** dan cari **Hewlett Packard Enterprise Indonesia**.
 3. Buka **Companies** dari kartu CRM dan **Klien** dari kartu PMS. Detail CRM #1667 dan PMS #7 menampilkan ID profil TAGTOG yang sama.
 
+## Uji Booths EMS dari direktori yang sama
+
+Gunakan build EMS API dan EMS Admin dari branch `feat/tagtog`. Siapkan `ems/api/app.jar`, hasil build EMS Admin dengan SSO aktif di `ems/web/`, dan isi folder `tagtog-bff` di `ems/bff/`. Ketiga jalur tersebut berada di folder privat `docker-local` milik suite.
+
+```powershell
+node ./docker/local/prepare-runtime.cjs "<folder suite lokal>" "<checkout CRM FE>" "<checkout PMS FE>" --with-ems
+$settings = @('--env-file', '<folder suite lokal>/docker-local/runtime.env', '-f', 'docker/local/compose.yaml', '-f', 'docker/local/compose.ems.yaml')
+docker compose @settings up -d --build postgres portal directory iam crm-api crm-web pms-api pms-web
+node ./docker/local/prepare-ems-fixture.cjs "<folder suite lokal>" database
+docker compose @settings up -d --build ems-api ems-web
+```
+
+Setelah EMS API siap, jalankan `node ./docker/local/prepare-ems-fixture.cjs "<folder suite lokal>" access` untuk memberikan akses pada akun uji KIM. Masuk lewat [portal lokal](http://127.0.0.1:19720/login), buka EMS lalu **Event → Booths → New booth**. Cari `HPE Indonesia` di **Perusahaan dari Direktori TAGTOG**, pilih profil, dan simpan booth. Nama dan ID yang tersimpan berasal dari profil bersama.
+
 Untuk melihat proses dan log, jalankan `docker compose` dengan file Compose dan env yang sama, lalu tambahkan `ps` atau `logs --tail 100`.

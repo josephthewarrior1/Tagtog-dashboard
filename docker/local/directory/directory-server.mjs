@@ -9,9 +9,10 @@ const host = '127.0.0.1'
 const configFile = process.env.TAGTOG_DIRECTORY_LOCAL_CONFIG
 if (!configFile) throw new Error('Set the local Directory configuration file')
 const localConfig = JSON.parse(readFileSync(configFile, 'utf8'))
-const { port, tenant } = localConfig
+const { port, tenant, companyId } = localConfig
 if (!Number.isInteger(port) || port < 1024 || port > 65535 ||
     !tenant || !localConfig.database || !localConfig.candidates || !localConfig.sources || !localConfig.appOrigins ||
+    (companyId !== undefined && (!Number.isSafeInteger(companyId) || companyId < 1)) ||
     !/^[a-f0-9]{64}$/.test(localConfig.readKey ?? '') ||
     ['CRM', 'PMS'].some(app => !localConfig.sources[app] ||
       !/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(localConfig.appOrigins[app] ?? ''))) {
@@ -48,6 +49,9 @@ const allowedSource = {
   PMS: { dataset: localConfig.sources.PMS, entity: 'Client' },
 }
 const appOrigins = localConfig.appOrigins
+const companySearchPath = '/api/directory/companies'
+const companyReferencePath = /^\/api\/directory\/companies\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+const companyReference = ({ id, displayName }) => ({ id, displayName })
 
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -329,6 +333,27 @@ async function handle(req, res) {
     })
   }
   if (pathname === '/health') return json(res, 200, { ready: true })
+
+  const companyMatch = companyReferencePath.exec(requestPath)
+  if (requestPath === companySearchPath || companyMatch) {
+    if (!sameSecret(req.headers['x-tagtog-directory-read'], localConfig.readKey)) {
+      return json(res, 403, { error: 'DirectoryReadKeyRequired' })
+    }
+    // The verified office ID is mapped to this instance's fixed Directory tenant.
+    if (companyId === undefined || req.headers['x-tagtog-directory-company-id'] !== String(companyId)) {
+      return json(res, 403, { error: 'DirectoryOfficeRequired' })
+    }
+    if (companyMatch) {
+      const row = directory.getProfile(companyMatch[1])
+      return row ? json(res, 200, companyReference(row)) : json(res, 404, { error: 'CompanyNotFound' })
+    }
+    const text = (params.get('q') ?? '').trim()
+    const limit = Number(params.get('limit') ?? pageSize)
+    if (text.length > 160 || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+      return json(res, 400, { error: 'InvalidCompanySearch' })
+    }
+    return json(res, 200, { companies: directory.searchCompanyReferences(text, limit) })
+  }
 
   const sourceIdsPath = /^\/api\/directory\/source-ids\/(CRM|PMS)\/(Company|Client)$/.exec(pathname)
   const sourcePath = /^\/api\/directory\/companies\/by-source\/(CRM|PMS)\/(Company|Client)\/([0-9]{1,20})$/.exec(pathname)

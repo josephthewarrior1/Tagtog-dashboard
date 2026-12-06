@@ -1,0 +1,62 @@
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:19749:19749"
+
+  ems-api:
+    image: eclipse-temurin:21-jre-alpine
+    user: '10001:10001'
+    command: ['java', '-jar', '/run/tagtog/ems.jar']
+    volumes:
+      - ${TAGTOG_RUNTIME_DIR}/ems/api/app.jar:/run/tagtog/ems.jar:ro
+    network_mode: service:postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+      iam:
+        condition: service_started
+    environment:
+      JAVA_TOOL_OPTIONS: -Xms32m -Xmx288m -XX:ActiveProcessorCount=2
+      SERVER_ADDRESS: 127.0.0.1
+      SERVER_PORT: 19748
+      DATABASE_URL: jdbc:postgresql://127.0.0.1:5432/pilot_ems_kim_booths
+      DB_USERNAME: tagtog_local
+      DB_PASSWORD: ${TAGTOG_DB_PASSWORD}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: '4'
+      JWT_ISSUER: http://127.0.0.1:19721
+      JWKS_URL: http://127.0.0.1:19721/.well-known/jwks.json
+      IAM_BASE_URL: http://127.0.0.1:19721
+      TAGTOG_IAM_URL: http://127.0.0.1:19721
+      TAGTOG_SSO_ENABLED: 'true'
+      TAGTOG_SSO_CLIENT_ID: ${EMS_CLIENT_ID:?prepare EMS test runtime}
+      TAGTOG_SSO_CLIENT_SECRET: ${EMS_CLIENT_SECRET:?prepare EMS test runtime}
+      TAGTOG_WORKSPACE_ENABLED: 'true'
+      TAGTOG_COMPANY_ID: ${KIM_COMPANY_ID}
+      TAGTOG_DATASET_ID: ${EMS_DATASET_ID:?prepare EMS test runtime}
+      TAGTOG_NATIVE_IDENTITY_LINKS_REQUIRED: 'true'
+      TAGTOG_EMS_NATIVE_WORKSPACE_ROLES: 'false'
+      TAGTOG_DIRECTORY_ENABLED: 'true'
+      TAGTOG_DIRECTORY_BASE_URL: http://127.0.0.1:19740
+      TAGTOG_DIRECTORY_READ_TOKEN: ${DIRECTORY_READ_KEY}
+      TAGTOG_PROJECT_CONNECTOR_ENABLED: 'false'
+      TAGTOG_EMS_MANAGEMENT_ENABLED: 'false'
+      HERMES_API_ENABLED: 'false'
+      BREVO_API_KEY: ''
+      EMS_EMAIL_SCHEDULER_INITIAL_DELAY_MS: '86400000'
+      CLIENT_EXPIRY_CRON: '-'
+      PORTAL_BASE_URL: http://127.0.0.1:19720
+      ADMIN_BASE_URL: http://127.0.0.1:19749
+      GAMES_PLAY_BASE_URL: http://127.0.0.1:19749
+      CORS_ALLOWED_ORIGINS: http://127.0.0.1:19749
+
+  ems-web:
+    image: tagtog-kim-local-portal:local
+    network_mode: service:postgres
+    command: ['node', 'docker/local/serve-ems.cjs']
+    depends_on:
+      ems-api:
+        condition: service_started
+    volumes:
+      - ${TAGTOG_RUNTIME_DIR}/ems/ems.json:/run/tagtog/ems.json:ro
+      - ${TAGTOG_RUNTIME_DIR}/ems/bff:/run/tagtog/ems-bff:ro
+      - ${TAGTOG_RUNTIME_DIR}/ems/web:/run/tagtog/ems-web:ro
