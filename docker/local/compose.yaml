@@ -153,6 +153,7 @@ services:
       SPRING_PROFILES_ACTIVE: tagtog-local
       SPRING_DATASOURCE_URL: jdbc:postgresql://127.0.0.1:5432/pilot_pms_kim_suite
       APP_CORS_ALLOWED_ORIGINS: http://127.0.0.1:19720,http://127.0.0.1:19747
+      TAGTOG_IAM_BASE_URL: http://127.0.0.1:19721
       TAGTOG_IAM_URL: http://127.0.0.1:19721
       TAGTOG_PORTAL_URL: http://127.0.0.1:19720
       TAGTOG_SSO_CLIENT_ID: ${PMS_CLIENT_ID:?local PMS client required}
