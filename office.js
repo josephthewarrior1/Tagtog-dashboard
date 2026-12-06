@@ -391,6 +391,7 @@
   (async () => {
     try {
       session = await request('/api/session');
+      $('directory-nav').hidden = session.canReviewDirectory !== true;
       menu.setSession(session);
       await refresh();
     } catch (error) {

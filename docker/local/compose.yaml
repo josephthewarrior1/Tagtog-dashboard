@@ -1,0 +1,201 @@
+name: tagtog-kim-local
+
+x-local-network: &local-network
+  network_mode: service:postgres
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+x-native-api: &native-api
+  SERVER_ADDRESS: 0.0.0.0
+  SPRING_DATASOURCE_USERNAME: tagtog_local
+  SPRING_DATASOURCE_PASSWORD: ${TAGTOG_DB_PASSWORD:?set in a private runtime env file}
+  SPRING_JPA_HIBERNATE_DDL_AUTO: none
+  SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "4"
+  APP_ADMIN_BOOTSTRAP: "false"
+  APP_DATA_SEED: "false"
+  APP_KIMO_BOOTSTRAP_ENABLED: "false"
+  TAGTOG_SSO_ENABLED: "true"
+  TAGTOG_COMPANY_ID: ${KIM_COMPANY_ID:?set in a private runtime env file}
+  TAGTOG_IAM_ISSUER: http://127.0.0.1:19721
+  TAGTOG_PROJECT_CONNECTOR_ENABLED: "false"
+  EMS_INTEGRATION_ENABLED: "false"
+  EMS_API_URL: http://127.0.0.1:1
+  BREVO_API_KEY: " "
+  JAVA_TOOL_OPTIONS: -Duser.timezone=Asia/Jakarta
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+    environment:
+      POSTGRES_USER: tagtog_local
+      POSTGRES_PASSWORD: ${TAGTOG_DB_PASSWORD:?set in a private runtime env file}
+      POSTGRES_DB: postgres
+    ports:
+      - "127.0.0.1:19720:19720"
+      - "127.0.0.1:19721:19721"
+      - "127.0.0.1:19743:19743"
+      - "127.0.0.1:19744:19744"
+      - "127.0.0.1:19747:19747"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./init-postgres.sh:/docker-entrypoint-initdb.d/10-restore-kim.sh:ro
+      - ${TAGTOG_RUNTIME_DIR:?set to the private snapshot directory}/db:/seed:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U tagtog_local -d pilot_iam"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  portal:
+    <<: *local-network
+    image: tagtog-kim-local-portal:local
+    build:
+      context: ../..
+      dockerfile: docker/local/portal.Dockerfile
+    command: ["node", "docker/local/serve-portal.cjs"]
+    environment:
+      TAGTOG_CONFIG_FILE: /run/tagtog/portal.json
+    volumes:
+      - ${TAGTOG_RUNTIME_DIR}/portal.json:/run/tagtog/portal.json:ro
+
+  directory:
+    <<: *local-network
+    image: tagtog-kim-local-portal:local
+    command: ["node", "docker/local/directory/directory-server.mjs"]
+    environment:
+      TAGTOG_DIRECTORY_PORTAL_ORIGIN: http://127.0.0.1:19720
+      TAGTOG_DIRECTORY_BRIDGE_TOKEN: ${DIRECTORY_BRIDGE_KEY:?private Directory bridge key required}
+      TAGTOG_DIRECTORY_LOCAL_CONFIG: /run/tagtog/directory.json
+    volumes:
+      - ${TAGTOG_RUNTIME_DIR}/directory.json:/run/tagtog/directory.json:ro
+      - ${TAGTOG_RUNTIME_DIR}/directory:/var/lib/tagtog-directory
+
+  iam:
+    <<: *local-network
+    image: tagtog-kim-local-iam:local
+    build:
+      context: ${TAGTOG_RUNTIME_DIR}/iam/api
+      dockerfile: ${TAGTOG_REPO_DIR:?absolute Portal repository path}/docker/local/Dockerfile.java-runtime
+      args:
+        JAVA_IMAGE: eclipse-temurin:21-jre-alpine
+    environment:
+      JAVA_TOOL_OPTIONS: -Xms32m -Xmx240m -XX:ActiveProcessorCount=2
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: 19721
+      DATABASE_URL: jdbc:postgresql://127.0.0.1:5432/pilot_iam
+      DB_USERNAME: tagtog_local
+      DB_PASSWORD: ${TAGTOG_DB_PASSWORD}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "4"
+      SPRING_FLYWAY_ENABLED: "true"
+      JWT_ISSUER: http://127.0.0.1:19721
+      IAM_COMPANY_ID: "1"
+      IAM_RSA_KEY_PATH: /run/tagtog/key.json
+      IAM_SSO_CLIENTS_FILE: /run/tagtog/clients.json
+      IAM_ADMIN_EMAIL: ${IAM_ADMIN_EMAIL:?private local admin email required}
+      IAM_ADMIN_PASSWORD: ${IAM_ADMIN_PASSWORD:?private local admin password required}
+      CORS_ALLOWED_ORIGINS: http://127.0.0.1:19720
+    volumes:
+      - ${TAGTOG_RUNTIME_DIR}/iam/key.json:/run/tagtog/key.json:ro
+      - ${TAGTOG_RUNTIME_DIR}/iam/clients.json:/run/tagtog/clients.json:ro
+
+  crm-api:
+    <<: *local-network
+    image: tagtog-kim-local-crm-api:local
+    build:
+      context: ${TAGTOG_RUNTIME_DIR}/crm/api
+      dockerfile: ${TAGTOG_REPO_DIR}/docker/local/crm-api.Dockerfile
+    environment:
+      <<: *native-api
+      SERVER_PORT: 19742
+      SPRING_PROFILES_ACTIVE: postgres
+      SPRING_DATASOURCE_URL: jdbc:postgresql://127.0.0.1:5432/pilot_crm_kim_portal
+      SPRING_LIQUIBASE_ENABLED: "false"
+      APP_CORS_ALLOWED_ORIGINS: http://127.0.0.1:19720,http://127.0.0.1:19743
+      STORAGE_LOCAL_DIR: /app/uploads
+      TAGTOG_IAM_BASE_URL: http://127.0.0.1:19721
+      TAGTOG_SSO_CLIENT_ID: ${CRM_CLIENT_ID:?local CRM client required}
+      TAGTOG_SSO_CLIENT_SECRET: ${CRM_CLIENT_SECRET:?private local CRM client secret required}
+      TAGTOG_SSO_REDIRECT_URI: http://127.0.0.1:19743/api/tagtog/callback
+      TAGTOG_ROLE_MANAGEMENT_ENABLED: "false"
+
+  crm-web:
+    <<: *local-network
+    image: tagtog-kim-local-crm-web:local
+    build:
+      context: ${CRM_FRONTEND_DIR:?local CRM frontend source required}
+      dockerfile: ${TAGTOG_REPO_DIR}/docker/local/crm-web.Dockerfile
+    environment:
+      API_BASE_URL: http://127.0.0.1:19742
+      TAGTOG_PORTAL_URL: http://127.0.0.1:19720
+      CRM_TAGTOG_CALLBACK_URL: http://127.0.0.1:19743/api/tagtog/callback
+      TAGTOG_COMPANY_ID: ${KIM_COMPANY_ID}
+      TAGTOG_DIRECTORY_COMPANY_ID: ${KIM_COMPANY_ID}
+      TAGTOG_CLIENT_ID: ${CRM_CLIENT_ID}
+      NEXT_PUBLIC_TAGTOG_SSO_ENABLED: "true"
+      NEXT_PUBLIC_TAGTOG_DIRECTORY_LOCAL: "1"
+      TAGTOG_DIRECTORY_ORIGIN: http://127.0.0.1:19740
+      TAGTOG_DIRECTORY_READ_KEY: ${DIRECTORY_READ_KEY:?private Directory read key required}
+
+  pms-api:
+    <<: *local-network
+    image: tagtog-kim-local-pms-api:local
+    build:
+      context: ${TAGTOG_RUNTIME_DIR}/pms/api
+      dockerfile: ${TAGTOG_REPO_DIR}/docker/local/Dockerfile.java-runtime
+      args:
+        JAVA_IMAGE: eclipse-temurin:21-jre-alpine
+    environment:
+      <<: *native-api
+      SERVER_PORT: 19744
+      JAVA_TOOL_OPTIONS: -Xms48m -Xmx350m -XX:ActiveProcessorCount=2 -Duser.timezone=Asia/Jakarta
+      SPRING_PROFILES_ACTIVE: tagtog-local
+      SPRING_DATASOURCE_URL: jdbc:postgresql://127.0.0.1:5432/pilot_pms_kim_suite
+      APP_CORS_ALLOWED_ORIGINS: http://127.0.0.1:19720,http://127.0.0.1:19747
+      TAGTOG_IAM_URL: http://127.0.0.1:19721
+      TAGTOG_PORTAL_URL: http://127.0.0.1:19720
+      TAGTOG_SSO_CLIENT_ID: ${PMS_CLIENT_ID:?local PMS client required}
+      TAGTOG_SSO_CLIENT_SECRET: ${PMS_CLIENT_SECRET:?private local PMS client secret required}
+      TAGTOG_SSO_REDIRECT_URI: http://127.0.0.1:19747/api/tagtog/callback
+      TAGTOG_MANAGEMENT_ENABLED: "false"
+      HERMES_API_ENABLED: "false"
+      PMS_EMAIL_ENABLED: "false"
+      PMS_TASKS_POLL_MS: 86400000
+      PMS_MEETINGS_POLL_MS: 86400000
+      PMS_RECURRENCE_POLL_MS: 86400000
+      STORAGE_TYPE: local
+      STORAGE_LOCAL_DIR: /app/uploads
+      APP_STORAGE_LOCAL_DIR: /app/uploads
+      ASSET_STORAGE_TYPE: database
+      ASSET_STORAGE_S3_ENDPOINT: http://127.0.0.1:9
+
+  pms-web:
+    <<: *local-network
+    image: tagtog-kim-local-pms-frontend:local
+    build:
+      context: ${PMS_FRONTEND_DIR:?local PMS frontend source required}
+      dockerfile: ${TAGTOG_REPO_DIR}/docker/local/Dockerfile.pms-frontend
+      args:
+        NODE_IMAGE: ${PMS_NODE_IMAGE:-node:22.23.4-alpine}
+    environment:
+      PMS_DEV_INSTANCE: kim-docker
+      API_BASE_URL: http://127.0.0.1:19744
+      NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:19744
+      TAGTOG_PORTAL_URL: http://127.0.0.1:19720
+      PMS_TAGTOG_CALLBACK_URL: http://127.0.0.1:19747/api/tagtog/callback
+      TAGTOG_CLIENT_ID: ${PMS_CLIENT_ID}
+      NEXT_PUBLIC_TAGTOG_SSO_ENABLED: "true"
+      NEXT_PUBLIC_TAGTOG_MANAGED_USERS: "false"
+      NEXT_PUBLIC_TAGTOG_DIRECTORY_PILOT: "1"
+      PMS_TAGTOG_DIRECTORY_ORIGIN: http://127.0.0.1:19740
+      PMS_TAGTOG_DIRECTORY_READ_KEY: ${DIRECTORY_READ_KEY}
+
+volumes:
+  postgres-data:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${TAGTOG_DOCKER_SUBNET:-10.87.197.0/28}

@@ -1,0 +1,13 @@
+.git
+.local
+.env*
+node_modules
+coverage
+previews
+**/*.log
+**/*.dump
+**/*.sqlite
+**/*.jar
+**/private
+**/private.*
+**/docker-local

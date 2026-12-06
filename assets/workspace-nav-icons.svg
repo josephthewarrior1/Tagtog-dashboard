@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="home" viewBox="0 0 24 24">
+    <path d="m3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9"/>
+  </symbol>
+  <symbol id="applications" viewBox="0 0 24 24">
+    <rect x="3" y="3" width="6" height="6" rx="1.5"/>
+    <rect x="15" y="3" width="6" height="6" rx="1.5"/>
+    <rect x="3" y="15" width="6" height="6" rx="1.5"/>
+    <rect x="15" y="15" width="6" height="6" rx="1.5"/>
+  </symbol>
+  <symbol id="office" viewBox="0 0 24 24">
+    <circle cx="9" cy="7" r="3"/>
+    <path d="M3 21v-3a6 6 0 0 1 12 0v3m3-14a3 3 0 0 1 0 6m1 3a5 5 0 0 1 2 4"/>
+  </symbol>
+  <symbol id="directory" viewBox="0 0 24 24">
+    <path d="M3 21h18M6 21V6l9-3v18m0-12h3v12M9 9h3m-3 4h3m-3 4h3"/>
+  </symbol>
+</svg>

@@ -1,0 +1,31 @@
+# TAGTOG KIM di Docker Desktop
+
+Project Compose `tagtog-kim-local` menjalankan Portal, IAM, Direktori, CRM, PMS, dan PostgreSQL untuk salinan data KIM. Semua port browser dipublikasikan ke loopback Windows. Service berbagi jaringan lokal agar callback SSO dan akses internal tetap memakai URL yang sama selama pengujian.
+
+## Siapkan salinan lokal
+
+Pakai checkout frontend CRM dan PMS dari branch `tagtog` yang memuat integrasi Direktori. Gunakan JAR backend dan snapshot database dari lingkungan uji lokal. Letakkan bahan berikut di folder privat suite yang berada di luar Git.
+
+| Jalur di folder `docker-local` | Isi |
+| --- | --- |
+| `db/pilot_iam.dump` | Arsip PostgreSQL IAM lokal tanpa sesi aktif |
+| `db/pilot_crm_kim_portal.dump` | Arsip salinan CRM KIM dengan tautan akun uji |
+| `db/pilot_pms_kim_suite.dump` | Arsip salinan PMS KIM dengan tautan akun uji |
+| `iam/api/app.jar`, `crm/api/app.jar`, `pms/api/app.jar` | JAR backend yang cocok dengan schema snapshot |
+
+Folder `private` milik suite menyediakan manifest, akun uji KIM, konfigurasi dan SQLite Direktori KIM, serta kunci dan registrasi IAM lokal. Buat konfigurasi runtime dari root repo.
+
+```powershell
+node ./docker/local/prepare-runtime.cjs "<folder suite lokal>" "<checkout CRM FE>" "<checkout PMS FE>"
+docker compose --env-file "<folder suite lokal>/docker-local/runtime.env" -f ./docker/local/compose.yaml up -d --build
+```
+
+PostgreSQL memulihkan arsip saat volume project pertama kali dibuat. Perubahan berikutnya tersimpan di volume PostgreSQL dan salinan SQLite di folder privat. Jika port 19720–19747 yang tercantum di Compose sedang dipakai, hentikan proses uji yang memakai port tersebut sebelum menjalankan Compose.
+
+## Coba dari browser
+
+1. Login sebagai Admin Uji KIM di [Portal TAGTOG lokal](http://127.0.0.1:19720/login).
+2. Buka **Direktori Perusahaan** dan cari **Hewlett Packard Enterprise Indonesia**.
+3. Buka **Companies** dari kartu CRM dan **Klien** dari kartu PMS. Detail CRM #1667 dan PMS #7 menampilkan ID profil TAGTOG yang sama.
+
+Untuk melihat proses dan log, jalankan `docker compose` dengan file Compose dan env yang sama, lalu tambahkan `ps` atau `logs --tail 100`.

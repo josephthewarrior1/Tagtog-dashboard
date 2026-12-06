@@ -7,20 +7,20 @@
   <meta name="description" content="TAGTOG. Your applications, your work, together.">
   <title>TAGTOG — Your workspace</title>
   <link rel="icon" href="/assets/tagtog-symbol.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css">
-  <script defer src="sync-alerts-ui.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/sync-alerts-ui.js"></script>
   <script defer src="/profile-password.js"></script>
   <script defer src="/account-menu.js?v=tagtog-admin-1"></script>
   <script defer src="/portal-shell.js?v=app-settings-2"></script>
-  <script defer src="app.js?v=tagtog-admin-3"></script>
+  <script defer src="/app.js?v=company-directory-2"></script>
   <link rel="preload" href="/assets/inter-variable.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/dm-sans-latin-700.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/theme.css">
+  <!-- directory-styles -->
 </head>
 <body class="workspace-page" data-session-state="loading">
   <a class="skip-link" href="#main-content">Skip to content</a>
   <svg class="symbol-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
-    <symbol id="icon-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9"/></symbol>
     <symbol id="icon-event" viewBox="0 0 24 24"><path d="M4 4h16v5a3 3 0 0 0 0 6v5H4v-5a3 3 0 0 0 0-6V4Z"/><path d="M9 7h6M9 12h6M9 17h4"/></symbol>
     <symbol id="icon-scanner" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M3 12h18M8 7v2m4-2v2m4-2v2M8 15v2m4-2v2m4-2v2"/></symbol>
     <symbol id="icon-project" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8l10-5Zm-10 9 10 5 10-5M2 16l10 5 10-5"/></symbol>
@@ -31,8 +31,6 @@
     <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
     <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
     <symbol id="icon-guide" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 8.6a2.5 2.5 0 0 1 4.8.9c0 2-2.4 2-2.4 4M12 17h.01"/></symbol>
-    <symbol id="icon-apps" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/></symbol>
-    <symbol id="icon-team" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3m3-14a3 3 0 0 1 0 6m1 3a5 5 0 0 1 2 4"/></symbol>
     <symbol id="icon-platform-admin" viewBox="0 0 24 24"><path d="M12 22s7-3 7-9V6l-7-3-7 3v7c0 6 7 9 7 9Z"/><path d="m9 12 2 2 4-4"/></symbol>
     <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></symbol>
     <symbol id="icon-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
@@ -42,8 +40,8 @@
   <aside class="sidebar" id="sidebar" aria-label="Main navigation" tabindex="-1">
     <div class="sidebar-mobile-title"><img class="sidebar-wordmark" src="/assets/tagtog-logo.svg" width="148" height="32" alt="TAGTOG"><button class="icon-button" type="button" data-action="close-menu" aria-label="Close navigation"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
     <nav class="main-nav" aria-label="Workspaces">
-      <button class="nav-item active" type="button" data-nav="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></button>
-      <button class="nav-item" type="button" data-nav="applications"><svg class="icon" aria-hidden="true"><use href="#icon-apps"/></svg><span>Applications</span></button>
+      <a class="nav-item active" href="/" data-nav="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#home"/></svg><span>Home</span></a>
+      <a class="nav-item" href="/#applications" data-nav="applications"><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#applications"/></svg><span>Applications</span></a>
       <div class="session-navigation">
       <div id="application-nav-group" hidden>
       <p class="nav-label">YOUR APPLICATIONS</p>
@@ -53,9 +51,10 @@
       <button class="nav-item nav-application crm" type="button" data-open-app="crm" hidden><span class="nav-app-icon"><svg class="icon" aria-hidden="true"><use href="#icon-relationship"/></svg></span><span>CRM</span><small>Contacts</small></button>
       </div>
       <p class="nav-label workspace-label" id="workspace-nav-label" hidden>WORKSPACE</p>
-      <a class="nav-item" id="access-nav" href="/admin" hidden><svg class="icon" aria-hidden="true"><use href="#icon-team"/></svg><span>Kantor &amp; Pengguna</span></a>
+      <a class="nav-item" id="access-nav" href="/admin" hidden><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#office"/></svg><span>Kantor &amp; Pengguna</span></a>
       <a class="nav-item" id="platform-admin-nav" href="/admin/platform-admins" hidden><svg class="icon" aria-hidden="true"><use href="#icon-platform-admin"/></svg><span>Admin TAGTOG</span></a>
-      <a class="nav-item" id="office-nav" href="/office" hidden><svg class="icon" aria-hidden="true"><use href="#icon-team"/></svg><span>Pengguna Kantor</span></a>
+      <a class="nav-item" id="office-nav" href="/office" hidden><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#office"/></svg><span>Pengguna Kantor</span></a>
+      <a class="nav-item" id="directory-nav" href="/directory" data-nav="directory" hidden><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#directory"/></svg><span>Direktori Perusahaan</span></a>
       <a class="nav-item" id="ai-quota-nav" href="/admin/ai-quota" hidden><svg class="icon" aria-hidden="true"><use href="#icon-ai"/></svg><span>AI &amp; Kuota</span></a>
       <a class="nav-item" id="data-sync-nav" href="/integrations" hidden><svg class="icon" aria-hidden="true"><use href="#icon-project"/></svg><span>Data terhubung</span></a>
       </div>
@@ -83,6 +82,7 @@
     </header>
 
     <main id="main-content" tabindex="-1"><div class="content-wrap">
+      <!-- directory-view -->
       <section class="welcome" aria-labelledby="page-title">
         <div class="welcome-copy"><p class="eyebrow sr-only"><span aria-hidden="true"></span>WELCOME BACK</p><h1 id="page-title">Welcome back<span id="welcome-name"></span>.</h1><p class="welcome-description">All your applications. All your work. Right here.</p></div>
         <div class="local-clock" aria-label="Current time in Jakarta"><time id="current-date"></time><span class="sr-only"><time id="current-time"></time> Jakarta · WIB</span></div>

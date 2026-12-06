@@ -1,0 +1,12 @@
+.git
+.next*
+node_modules
+.env*
+**/private
+**/private.*
+**/docker-local
+**/*.log
+**/*.dump
+**/*.sqlite
+**/*.jar
+coverage

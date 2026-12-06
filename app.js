@@ -10,7 +10,10 @@
   const menuButton = $("[data-action='menu']");
   const backdrop = $("#sidebar-backdrop");
   const mobileQuery = window.matchMedia("(max-width: 760px)");
+  const directoryView = document.body.dataset.workspaceView === "directory";
+  const workspaceReturnTo = directoryView ? location.pathname + location.search : "/";
   const account = window.createTagtogAccountMenu($(".account-control"), {
+    returnTo: workspaceReturnTo,
     beforeOpen: hideSearchResults,
     beforeDialog: () => { closeMenu(false); hideSearchResults(); },
   });
@@ -311,27 +314,36 @@
     $("#footer-year").textContent = new Intl.DateTimeFormat("en", {...zone, year:"numeric"}).format(now);
   }
 
+  function setActiveWorkspaceDestination(destination) {
+    $$(".main-nav [data-nav]").forEach(item => {
+      const active = item.dataset.nav === destination;
+      item.classList.toggle("active", active);
+      if (active) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    });
+  }
+
   document.addEventListener("click", event => {
     const trigger = event.target.closest("[data-open-app], [data-search-app], [data-app-details], [data-action], [data-nav]");
     if (trigger?.matches("[data-open-app]")) return openApplication(trigger.dataset.openApp, trigger);
     if (trigger?.matches("[data-search-app]")) return openApplication(trigger.dataset.searchApp, search);
     if (trigger?.matches("[data-app-details]")) return openApplicationDetails(trigger.dataset.appDetails, trigger);
-    if (trigger?.dataset.nav === "home") {
+    const destination = trigger?.dataset.nav;
+    if (destination === "home" || destination === "applications") {
+      if (directoryView || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
       closeMenu();
       clearSearch();
-      history.replaceState(null, '', location.pathname + location.search);
-      $$('[data-nav]').forEach(item => { const active = item.dataset.nav === 'home'; item.classList.toggle('active', active); if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current'); });
-      window.scrollTo({ top: 0, behavior: "instant" });
-      return;
-    }
-    if (trigger?.dataset.nav === 'applications') {
-      closeMenu();
-      clearSearch();
-      history.replaceState(null, '', '#applications');
-      $$('[data-nav]').forEach(item => { const active = item.dataset.nav === 'applications' && item.classList.contains('nav-item'); item.classList.toggle('active', active); if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current'); });
-      $('#applications').scrollIntoView({ behavior: 'instant', block: 'start' });
-      $('#applications-title').setAttribute('tabindex', '-1');
-      $('#applications-title').focus({ preventScroll: true });
+      setActiveWorkspaceDestination(destination);
+      if (destination === "home") {
+        history.replaceState(null, '', location.pathname + location.search);
+        window.scrollTo({ top: 0, behavior: "instant" });
+      } else {
+        history.replaceState(null, '', '#applications');
+        $('#applications').scrollIntoView({ behavior: 'instant', block: 'start' });
+        $('#applications-title').setAttribute('tabindex', '-1');
+        $('#applications-title').focus({ preventScroll: true });
+      }
       return;
     }
     switch (trigger?.dataset.action) {
@@ -421,7 +433,11 @@
     try {
       const response=await fetch('/api/session',{cache:'no-store',signal:request.signal});
       if(generation!==sessionGeneration)return;
-      if(response.status===401){account.setSession(null);location.assign('/login');return;}
+      if(response.status===401){
+        account.setSession(null);
+        location.assign(directoryView ? '/login?returnTo=' + encodeURIComponent(workspaceReturnTo) : '/login');
+        return;
+      }
       const data=await response.json();
       if(generation!==sessionGeneration)return;
       if(!response.ok)throw new Error(data.error?.message||'Unable to load your workspace.');
@@ -445,12 +461,13 @@
       $('#access-nav').hidden=!canOpenAdmin;
       $('#platform-admin-nav').hidden=!(data.isAdmin===true&&data.platformAdminManagement===true);
       $('#office-nav').hidden=!(data.officeStaffEnabled===true && data.user.officeAdmin===true);
+      $('#directory-nav').hidden=data.canReviewDirectory!==true;
       $('#ai-quota-nav').hidden=!data.isAdmin;
       $('#manage-access-link').firstChild.textContent=managesPackages?'Lihat kantor ':'Kantor & Pengguna ';
       $('#manage-access-link').hidden=!canOpenAdmin;
       $('#workspace-details').hidden=canOpenAdmin;
       $('#data-sync-nav').hidden=data.dataSync?.available!==true;
-      $('#workspace-nav-label').hidden=!canOpenAdmin&&$('#office-nav').hidden&&data.dataSync?.available!==true;
+      $('#workspace-nav-label').hidden=!canOpenAdmin&&$('#office-nav').hidden&&$('#directory-nav').hidden&&data.dataSync?.available!==true;
       $('#data-sync-callout').hidden=data.dataSync?.available!==true;
       $('#workspace-error').hidden=true;
       renderPackage();
@@ -458,7 +475,7 @@
       updateNotificationBadge();
       document.body.dataset.sessionState="ready";
       $("#nav-loading").hidden=true;
-    }catch(error){if(generation!==sessionGeneration||error.name==='AbortError')return;window.renderTagtogSettingsNavigation(null,false);portalSession=null;account.setSession(null);window.TagtogSyncAlerts?.setSession(null);clearTimeout(packageRefreshTimer);$('#company-package').hidden=true;$('#company-package').replaceChildren();$('#app-grid').replaceChildren();$('#result-count').textContent='';$('#workspace-error').textContent=error.message;$('#workspace-error').hidden=false;$$('nav [data-open-app]').forEach(button=>{button.hidden=true;});$('#access-nav').hidden=true;$('#platform-admin-nav').hidden=true;$('#office-nav').hidden=true;$('#ai-quota-nav').hidden=true;$('#manage-access-link').hidden=true;$('#data-sync-nav').hidden=true;$('#workspace-nav-label').hidden=true;$('#data-sync-callout').hidden=true;updateNotificationBadge();}
+    }catch(error){if(generation!==sessionGeneration||error.name==='AbortError')return;window.renderTagtogSettingsNavigation(null,false);portalSession=null;account.setSession(null);window.TagtogSyncAlerts?.setSession(null);clearTimeout(packageRefreshTimer);$('#company-package').hidden=true;$('#company-package').replaceChildren();$('#app-grid').replaceChildren();$('#result-count').textContent='';$('#workspace-error').textContent=error.message;$('#workspace-error').hidden=false;$$('nav [data-open-app]').forEach(button=>{button.hidden=true;});$('#access-nav').hidden=true;$('#platform-admin-nav').hidden=true;$('#office-nav').hidden=true;$('#directory-nav').hidden=true;$('#ai-quota-nav').hidden=true;$('#manage-access-link').hidden=true;$('#data-sync-nav').hidden=true;$('#workspace-nav-label').hidden=true;$('#data-sync-callout').hidden=true;updateNotificationBadge();}
     finally{if(sessionRequest===request){sessionRequest=null;if(document.body.dataset.sessionState==="loading"){document.body.dataset.sessionState="failed";$("#nav-loading").hidden=true;}}}
   }
   const notificationObserver=new MutationObserver(updateNotificationBadge);
@@ -466,9 +483,8 @@
   window.addEventListener('pagehide',()=>{closeMenu(false);sessionGeneration++;sessionRequest?.abort();sessionRequest=null;clearTimeout(packageRefreshTimer);notificationObserver.disconnect();});
   window.addEventListener('pageshow',event=>{if(event.persisted){notificationObserver.observe($('#sync-alert-count'),{childList:true,subtree:true,characterData:true});document.body.dataset.sessionState='loading';$('#nav-loading').hidden=false;loadSession();}});
   window.addEventListener('focus',loadSession);
-  if(location.hash==="#applications"){
-    $(".main-nav [data-nav]").forEach(item=>{const active=item.dataset.nav==="applications";item.classList.toggle("active",active);if(active)item.setAttribute("aria-current","page");else item.removeAttribute("aria-current");});
-  }
+  if (directoryView) setActiveWorkspaceDestination("directory");
+  else if (location.hash === "#applications") setActiveWorkspaceDestination("applications");
   loadSession();
   updateClock();
   window.setInterval(updateClock, 30000);

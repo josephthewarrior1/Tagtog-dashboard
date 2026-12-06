@@ -12,7 +12,7 @@
   <script defer src="/profile-password.js"></script>
   <script defer src="/account-menu.js"></script>
   <script defer src="/portal-shell.js?v=app-settings-2"></script>
-  <script defer src="/office.js?v=staff-password-1"></script>
+  <script defer src="/office.js?v=company-directory-1"></script>
 </head>
 <body class="admin-page office-page">
   <a class="skip-link" href="#main">Lewati ke konten</a>
@@ -22,10 +22,11 @@
       <button class="icon-button" type="button" data-shell-close aria-label="Tutup navigasi">×</button>
     </div>
     <nav class="portal-global-nav" aria-label="Workspace">
-      <a class="nav-item" href="/"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9"/></svg><span>Home</span></a>
-      <a class="nav-item" href="/#applications"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/></svg><span>Applications</span></a>
+      <a class="nav-item" href="/"><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#home"/></svg><span>Home</span></a>
+      <a class="nav-item" href="/#applications"><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#applications"/></svg><span>Applications</span></a>
       <p class="nav-label workspace-label">WORKSPACE</p>
-      <a class="nav-item active" href="/office" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3m3-14a3 3 0 0 1 0 6m1 3a5 5 0 0 1 2 4"/></svg><span>Pengguna Kantor</span></a>
+      <a class="nav-item active" href="/office" aria-current="page"><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#office"/></svg><span>Pengguna Kantor</span></a>
+      <a class="nav-item" id="directory-nav" href="/directory" hidden><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#directory"/></svg><span>Direktori Perusahaan</span></a>
     </nav>
     <nav class="application-settings-nav" aria-label="Pengaturan EMS" hidden></nav>
     <div class="sidebar-bottom"><span class="workspace-presence" aria-hidden="true"></span><p id="office-sidebar-name">Workspace</p></div>
