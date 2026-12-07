@@ -1129,6 +1129,52 @@ test('direct authorization for another registered company fails before issuing a
   q.set('redirect_uri','http://127.0.0.1:8184/api/tagtog/callback');assert.equal((await f.request('/sso/authorize?'+q,{headers:{Cookie:auth.cookie}})).status,400);
 });
 
+test('denied browser application navigation shows safe recovery for the current account',async t=>{
+  const f=await fixture(t,{companyUser:true,officeStaff:true,crmEnabled:true,
+    directoryPilot:{companyId:1,key:'d'.repeat(64)}});
+  f.state.officeAdmin=true;
+  const {cookie}=await f.login();
+  const query=authorizeQuery('crm-local','http://127.0.0.1:8188/api/tagtog/callback');
+  query.set('returnTo','https://unrelated.invalid/');
+  const path='/sso/authorize?'+query;
+  const browser={Cookie:cookie,Accept:'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8'};
+  const denied=await f.request(path,{headers:browser});
+  assert.equal(denied.status,403);
+  assert.equal(denied.headers.get('location'),null);
+  assert.equal(denied.headers.get('cache-control'),'no-store');
+  assert.equal(denied.headers.get('referrer-policy'),'no-referrer');
+  assert.match(denied.headers.get('content-type'),/^text\/html/);
+  const html=await denied.text();
+  assert.match(html,/<html lang="id">/);
+  assert.match(html,/<h1 id="access-title">Akses aplikasi belum tersedia<\/h1>/);
+  assert.match(html,/Minta admin kantor memeriksa akses akunmu/);
+  assert.match(html,/href="\/directory" class="auth-denied-link">Kembali ke Direktori/);
+  for(const value of query.values()) if(value!=='S256')assert(!html.includes(value));
+  assert(!f.state.calls.some(call=>call.route==='/api/sso/authorize'));
+  assert.equal((await f.request('/application-access-denied.html',{headers:browser})).status,404);
+
+  const plain=await f.request(path,{headers:{Cookie:cookie,Accept:'text/html;q=0,*/*'}});
+  assert.equal(plain.status,403);
+  assert.match(plain.headers.get('content-type'),/^text\/plain/);
+  assert.equal(await plain.text(),'Aplikasi tersebut berada di company lain atau aksesnya belum diberikan.');
+
+  f.state.officeAdmin=false;
+  const refusedLaunch=await f.request('/launch/crm',{headers:browser});
+  assert.equal(refusedLaunch.status,403);
+  assert.match(await refusedLaunch.text(),/href="\/" class="auth-denied-link">Kembali ke TAGTOG/);
+
+  f.state.crmGrant=true;
+  f.state.grant=false;
+  const refusedByIam=await f.request(path,{headers:browser});
+  assert.equal(refusedByIam.status,403);
+  assert.match(refusedByIam.headers.get('content-type'),/^text\/html/);
+  assert.equal(refusedByIam.headers.get('location'),null);
+  assert(f.state.calls.some(call=>call.route==='/api/sso/authorize'));
+
+  query.set('redirect_uri','http://127.0.0.1:8184/api/tagtog/callback');
+  assert.equal((await f.request('/sso/authorize?'+query,{headers:browser})).status,400);
+});
+
 test('launch rechecks membership and suspension after instance startup',async t=>{
   let f;f=await fixture(t,{companyUser:true,companyInstances:[companyB],ensureInstance:async()=>{f.state.companyId=2;}});const auth=await f.login();
   const moved=await f.request('/launch/pms',{headers:{Cookie:auth.cookie}});assert.equal(moved.status,403);assert.equal(moved.headers.get('location'),null);

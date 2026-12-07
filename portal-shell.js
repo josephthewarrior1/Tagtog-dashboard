@@ -1,6 +1,8 @@
 (() => {
   'use strict';
   window.renderTagtogSettingsNavigation = (session, hasEms) => {
+    const embedded = document.getElementById('embedded-settings-nav');
+    if (embedded) embedded.hidden = !session?.embeddedSettingsApps?.length;
     const nav = document.querySelector('.application-settings-nav');
     if (!nav) return;
     const fullMenu = session?.officeEmsRegistryEnabled === true;

@@ -14,6 +14,22 @@
 @media(max-height:740px) and (min-width:761px){.auth-shell{padding-top:22px;padding-bottom:22px}.auth-story{min-height:560px}.auth-form-panel{padding-top:26px;padding-bottom:36px}.auth-form-wrap h1{font-size:34px}.auth-eyebrow{margin-bottom:13px}.auth-intro{margin-bottom:23px;font-size:14px}.auth-field{margin-bottom:17px}.auth-help{margin-top:18px}.auth-access-note{margin-top:18px;padding-top:17px}.auth-story h2{font-size:41px}.auth-workspace-art{top:178px}.auth-footer{bottom:0}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 
+.auth-page > .auth-denied-panel { align-items: flex-start; gap: 28px; }
+.auth-denied-brand { display: block; height: auto; max-width: 100%; }
+.auth-denied-panel .auth-intro { margin-bottom: 22px; }
+.auth-denied-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: var(--brand-hover);
+  color: #fff;
+  font-weight: 650;
+  text-decoration: none;
+}
+.auth-denied-link:hover { background: #123b9c; }
+
 /* Use the original TAGTOG wordmark on sign-in. */
 .auth-login .auth-brand>img{display:block;width:220px;height:auto;max-width:100%}
 @media(max-width:760px){.auth-login .auth-brand>img{width:180px}}

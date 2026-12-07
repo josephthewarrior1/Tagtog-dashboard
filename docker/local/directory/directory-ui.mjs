@@ -88,8 +88,7 @@ function sourceDetails(record, base) {
     ? `<div class="profile-link"><span>Profil TAGTOG saat ini</span><a href="${companyProfileLink(base, record.profile.id)}">${escapeHtml(record.profile.displayName)}</a></div>`
     : '<div class="profile-link">Belum terhubung ke profil TAGTOG</div>'
   return `<section class="source-card" aria-label="Rekaman ${escapeHtml(record.app)}">
-    <p class="record-id"><span class="source-tag source-tag-${record.app === 'CRM' ? 'crm' : 'pms'}">${escapeHtml(record.app)}</span>
-      <span>${escapeHtml(record.entity)} #${escapeHtml(record.legacyId)}</span></p>
+    <p><span class="source-tag source-tag-${record.app === 'CRM' ? 'crm' : 'pms'}">${escapeHtml(record.app)}</span></p>
     <h3>${escapeHtml(record.originalName)}</h3>
     ${fields.length ? `<dl class="record-fields">${fields.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>` : ''}
     ${existing}

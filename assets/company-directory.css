@@ -69,7 +69,6 @@ body[data-workspace-view="directory"] #main-content > .content-wrap > :not(.comp
 .company-directory-view .review-status.merge { background: #e5f4ee; color: #1a6345; }
 .company-directory-view .record-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
 .company-directory-view .source-card { min-width: 0; padding: 13px 12px; border: 1px solid var(--border); border-radius: 9px; background: #fbfcfe; }
-.company-directory-view .record-id { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: .79rem; }
 .company-directory-view .source-tag { display: inline-block; border-radius: 5px; padding: 2px 5px; font-size: .7rem; font-weight: 800; }
 .company-directory-view .source-tag-crm { background: #ede8fa; color: #55418a; }
 .company-directory-view .source-tag-pms { background: #e7effe; color: #2b5291; }
@@ -101,11 +100,7 @@ body[data-workspace-view="directory"] #main-content > .content-wrap > :not(.comp
 .company-directory-view .directory-companies { display: grid; gap: 12px; }
 .company-directory-view .directory-companies article { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; padding: 16px; scroll-margin-top: 85px; }
 .company-directory-view .directory-companies h2 { font-size: 1.15rem; overflow-wrap: anywhere; }
-.company-directory-view .directory-companies .identifier { display: grid; gap: 3px; margin-top: 6px; color: var(--muted); font-size: .81rem; }
-.company-directory-view .directory-companies .identifier code { overflow-wrap: anywhere; }
 .company-directory-view .directory-companies .apps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
-.company-directory-view .directory-companies .apps > a { display: grid; justify-items: center; }
-.company-directory-view .directory-companies .apps small { color: var(--muted); }
 .company-directory-view .directory-companies .edit-link { grid-column: 1 / -1; }
 .company-directory-view .directory-companies .name-form { grid-column: 1 / -1; display: grid; gap: 7px; padding-top: 12px; border-top: 1px solid var(--border); }
 .company-directory-view .directory-companies input[type=text] { width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid #b4bfd5; border-radius: 8px; color: var(--ink); }

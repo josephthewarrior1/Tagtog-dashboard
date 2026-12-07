@@ -1,0 +1,44 @@
+body[data-workspace-view="settings"] #main-content > .content-wrap > :not(.application-settings-view) {
+  display: none;
+}
+
+.application-settings-view {
+  min-width: 0;
+}
+
+.application-settings-view h1 {
+  margin: 0;
+  font-size: clamp(1.6rem, 4vw, 2.15rem);
+  font-weight: 720;
+  line-height: 1.17;
+  letter-spacing: -.03em;
+}
+
+.application-settings-tabs {
+  display: flex;
+  gap: 22px;
+  margin: 14px 0 16px;
+  border-bottom: 1px solid var(--line, #dfe7f1);
+}
+
+.application-settings-tabs button {
+  min-height: 44px;
+  padding: 0 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted, #536784);
+  font-weight: 650;
+}
+
+.application-settings-tabs button[aria-selected="true"] {
+  border-color: var(--brand, #215fe8);
+  color: var(--brand-hover, #194cc2);
+}
+
+.application-settings-view iframe {
+  display: block;
+  width: 100%;
+  height: max(32rem, calc(100dvh - 14rem));
+  border: 1px solid var(--line, #dfe7f1);
+  border-radius: 12px;
+  background: var(--surface, #fff);
+}

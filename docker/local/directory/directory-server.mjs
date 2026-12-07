@@ -56,7 +56,7 @@ const companyReference = ({ id, displayName }) => ({ id, displayName })
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[char])
-const linkTo = (link, profile) => link.app === 'CRM'
+const linkTo = (app, profile) => app === 'CRM'
   ? appOrigins.CRM + '/dashboard/companies?search=' + encodeURIComponent(profile.displayName)
   : appOrigins.PMS + '/admin'
 
@@ -65,6 +65,7 @@ function companyCard(profile, state, base) {
   const anchor = '#company-' + id
   const home = base || '/'
   const editing = state.editId === profile.id
+  const linkedApps = [...new Set(profile.links.map(link => link.app))]
   const form = editing ? `
     <form class="name-form" method="post" action="${base}/companies/${id}/name">
       ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` : ''}
@@ -82,14 +83,12 @@ function companyCard(profile, state, base) {
   <article id="company-${id}">
     <div class="company">
       <h2>${escapeHtml(profile.displayName)}</h2>
-      <div class="identifier"><span>ID profil TAGTOG</span><code>${id}</code></div>
       ${state.updatedId === profile.id ? '<p class="notice" role="status">Nama perusahaan disimpan.</p>' : ''}
     </div>
     <div class="apps">
-      ${profile.links.map(link => `
-      <a href="${escapeHtml(linkTo(link, profile))}">
-        <span>${link.app === 'CRM' ? 'Companies CRM' : 'Clients PMS'} <b aria-hidden="true">↗</b></span>
-        <small>${escapeHtml(link.entity)} #${escapeHtml(link.legacyId)}</small>
+      ${linkedApps.map(app => `
+      <a href="${escapeHtml(linkTo(app, profile))}">
+        <span>${app === 'CRM' ? 'Companies CRM' : 'Clients PMS'} <b aria-hidden="true">↗</b></span>
       </a>`).join('')}
       ${editing ? '' : `<a class="edit-link" href="${home}?edit=${id}${anchor}">Ubah nama</a>`}
     </div>

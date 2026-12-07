@@ -11,7 +11,9 @@
   const backdrop = $("#sidebar-backdrop");
   const mobileQuery = window.matchMedia("(max-width: 760px)");
   const directoryView = document.body.dataset.workspaceView === "directory";
-  const workspaceReturnTo = directoryView ? location.pathname + location.search : "/";
+  const settingsView = document.body.dataset.workspaceView === "settings";
+  const nestedWorkspaceView = directoryView || settingsView;
+  const workspaceReturnTo = nestedWorkspaceView ? location.pathname + location.search : "/";
   const account = window.createTagtogAccountMenu($(".account-control"), {
     returnTo: workspaceReturnTo,
     beforeOpen: hideSearchResults,
@@ -330,7 +332,7 @@
     if (trigger?.matches("[data-app-details]")) return openApplicationDetails(trigger.dataset.appDetails, trigger);
     const destination = trigger?.dataset.nav;
     if (destination === "home" || destination === "applications") {
-      if (directoryView || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (nestedWorkspaceView || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       closeMenu();
       clearSearch();
@@ -435,7 +437,7 @@
       if(generation!==sessionGeneration)return;
       if(response.status===401){
         account.setSession(null);
-        location.assign(directoryView ? '/login?returnTo=' + encodeURIComponent(workspaceReturnTo) : '/login');
+        location.assign(nestedWorkspaceView ? '/login?returnTo=' + encodeURIComponent(workspaceReturnTo) : '/login');
         return;
       }
       const data=await response.json();
@@ -467,7 +469,7 @@
       $('#manage-access-link').hidden=!canOpenAdmin;
       $('#workspace-details').hidden=canOpenAdmin;
       $('#data-sync-nav').hidden=data.dataSync?.available!==true;
-      $('#workspace-nav-label').hidden=!canOpenAdmin&&$('#office-nav').hidden&&$('#directory-nav').hidden&&data.dataSync?.available!==true;
+      $('#workspace-nav-label').hidden=!canOpenAdmin&&$('#office-nav').hidden&&$('#directory-nav').hidden&&$('#embedded-settings-nav').hidden&&data.dataSync?.available!==true;
       $('#data-sync-callout').hidden=data.dataSync?.available!==true;
       $('#workspace-error').hidden=true;
       renderPackage();
@@ -484,6 +486,7 @@
   window.addEventListener('pageshow',event=>{if(event.persisted){notificationObserver.observe($('#sync-alert-count'),{childList:true,subtree:true,characterData:true});document.body.dataset.sessionState='loading';$('#nav-loading').hidden=false;loadSession();}});
   window.addEventListener('focus',loadSession);
   if (directoryView) setActiveWorkspaceDestination("directory");
+  else if (settingsView) setActiveWorkspaceDestination("settings");
   else if (location.hash === "#applications") setActiveWorkspaceDestination("applications");
   loadSession();
   updateClock();

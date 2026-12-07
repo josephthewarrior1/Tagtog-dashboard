@@ -11,12 +11,13 @@
   <script defer src="/sync-alerts-ui.js"></script>
   <script defer src="/profile-password.js"></script>
   <script defer src="/account-menu.js?v=tagtog-admin-1"></script>
-  <script defer src="/portal-shell.js?v=app-settings-2"></script>
-  <script defer src="/app.js?v=company-directory-2"></script>
+  <script defer src="/portal-shell.js?v=embedded-settings-1"></script>
+  <script defer src="/app.js?v=embedded-settings-1"></script>
   <link rel="preload" href="/assets/inter-variable.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/dm-sans-latin-700.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/theme.css">
   <!-- directory-styles -->
+  <!-- settings-styles -->
 </head>
 <body class="workspace-page" data-session-state="loading">
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -55,6 +56,7 @@
       <a class="nav-item" id="platform-admin-nav" href="/admin/platform-admins" hidden><svg class="icon" aria-hidden="true"><use href="#icon-platform-admin"/></svg><span>Admin TAGTOG</span></a>
       <a class="nav-item" id="office-nav" href="/office" hidden><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#office"/></svg><span>Pengguna Kantor</span></a>
       <a class="nav-item" id="directory-nav" href="/directory" data-nav="directory" hidden><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#directory"/></svg><span>Direktori Perusahaan</span></a>
+      <a class="nav-item" id="embedded-settings-nav" href="/pengaturan" data-nav="settings" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>Pengaturan</span></a>
       <a class="nav-item" id="ai-quota-nav" href="/admin/ai-quota" hidden><svg class="icon" aria-hidden="true"><use href="#icon-ai"/></svg><span>AI &amp; Kuota</span></a>
       <a class="nav-item" id="data-sync-nav" href="/integrations" hidden><svg class="icon" aria-hidden="true"><use href="#icon-project"/></svg><span>Data terhubung</span></a>
       </div>
@@ -83,6 +85,7 @@
 
     <main id="main-content" tabindex="-1"><div class="content-wrap">
       <!-- directory-view -->
+      <!-- settings-view -->
       <section class="welcome" aria-labelledby="page-title">
         <div class="welcome-copy"><p class="eyebrow sr-only"><span aria-hidden="true"></span>WELCOME BACK</p><h1 id="page-title">Welcome back<span id="welcome-name"></span>.</h1><p class="welcome-description">All your applications. All your work. Right here.</p></div>
         <div class="local-clock" aria-label="Current time in Jakarta"><time id="current-date"></time><span class="sr-only"><time id="current-time"></time> Jakarta · WIB</span></div>

@@ -5,7 +5,7 @@ const { loadConfig, createPortalServer } = require('../../server.cjs');
 loadConfig().then(config => {
   assert.equal(config.portalOrigin, 'http://127.0.0.1:19720');
   assert.equal(config.iamBaseUrl, 'http://127.0.0.1:19721');
-  createPortalServer(config).listen(19720, '0.0.0.0', () => {
+  createPortalServer({...config,localAppSettings:true}).listen(19720, '0.0.0.0', () => {
     console.log('TAGTOG Portal ready on 19720');
   });
 }).catch(() => {

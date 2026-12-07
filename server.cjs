@@ -17,6 +17,7 @@ const {createIamRouting,createLoginRoutingLookup,validateLoginLookupConfig,norma
 const {createAccountApplicationAccess}=require('./account-application-access.cjs');
 const {readDirectoryApplicationMappings}=require('./directory-application-mappings.cjs');
 const {composeDirectoryPage,createDirectoryBridge,isDirectoryPage,isDirectoryAction}=require('./directory-pilot.cjs');
+const {composeSettingsPage,settingsApplications}=require('./embedded-settings.cjs');
 const {createPmsStaffOnboarding,needsLink}=require('./pms-staff-onboarding.cjs');
 const {createStaffProvisioning}=require('./staff-provisioning.cjs');
 const {readEnrollment,enrollOfficeEmsUser}=require('./office-ems-enrollment.cjs');
@@ -135,6 +136,11 @@ function safeReturnTo(value) {
   try { const parsed = new URL(value, 'http://tagtog.invalid'); return parsed.origin === 'http://tagtog.invalid' && !parsed.pathname.startsWith('//') ? parsed.pathname + parsed.search : '/'; }
   catch { return '/'; }
 }
+const isApplicationLaunchPath = pathname => /^\/launch\/(pms|crm|ems|ems-scanner)$/.test(pathname);
+const acceptsHtml = request => (request.headers.accept || '').split(',').some(entry => {
+  const [type,...parameters]=entry.split(';').map(value=>value.trim().toLowerCase());
+  return type==='text/html' && !parameters.some(value=>/^q\s*=\s*0(?:\.0*)?$/.test(value));
+});
 function validateSsoRequest(url, config) {
   const expected = ['client_id','redirect_uri','code_challenge','code_challenge_method','state'];
   for (const key of expected) if (url.searchParams.getAll(key).length !== 1) throw new HttpError(400,'Incomplete sign-in request. Start again from your application.');
@@ -583,6 +589,7 @@ function createPortalServer(options={}) {
       isTagtogAdmin:isTagtogAdmin(session.user),platformAdminManagement:managesStaff&&typeof session.user.passwordChangeRequired==='boolean',
       tagtogAdminPermissions:tagtogPermissions(session.user),officeStaffCreateEnabled:canCreateOfficeStaff(session),
       canReviewDirectory:canReviewDirectory(session),
+      ...(config.localAppSettings===true?{embeddedSettingsApps:settingsApplications(config,available).map(app=>app.key)}:{}),
       ...(session.officeCompanyId?{officeLoginPath:officeLoginPath(session.officeCompanyId)}:{}),
       officeStaffPasswordEnabled:canChangeOfficeStaffPassword(session),
       officeStaffEnabled:officeStaffEnabled(session),officeStaffCreationSettings,officeOwnerOnCreate:officeOwnerOnCreate(session),officeEmsSettingsEnabled,officeEmsRegistryEnabled:officeEmsSettingsEnabled&&Boolean(config.officeEmsManagementDist),officeEmsRoleAdminEnabled:officeEmsSettingsEnabled&&roleNavigation,officeAdmin:isOfficeAdmin(session.user),centralPermissions:!!centralPermissions&&managesStaff,centralAccountManagement:centralPermissions?.accountManagement===true&&managesStaff,applicationOwnedPermissions:applicationOwnedPermissions&&managesStaff,canChangePassword:canChangePassword(session),...(session.pmsStaff?{signInWorkspace:'pms'}:{}),accountApplicationSettings:!!accountAppAccess&&isAdmin(session.user),packageAccessPolicy:packageAccessPolicy&&managesStaff,...(pmsStaffOnboarding&&isAdmin(session.user)?{pmsStaffOnboardingCompanyId:config.companyId}:{}),csrfToken:session.csrfToken,apps,hasWorkspaceApplications:hasWorkspaceApplications&&!legacySession(session),systems:systems||[],permissions:permissions||[],dataSync:{enabled,available:enabled&&['pms','crm','ems'].every(id=>apps.some(app=>app.id===id))}};
@@ -1208,6 +1215,10 @@ function createPortalServer(options={}) {
     try{await config.ensureInstance(companyId,app,backendOnly);}catch{throw new HttpError(503,'Workspace kantor sedang tidak tersedia. Coba lagi sebentar.');}
   }
   const publicFiles=new Set(['login.js','logout.js','set-password.js','auth.css','styles.css','app.js','config.js','admin.js','admin.css','office.js','office.css','integration.js','integration.css','classification-ui.js','sync-alerts-ui.js','ai-quota.js','ai-quota.css','theme.css','portal-shell.js','profile-password.js','account-menu.js','assets/company-directory.css','assets/inter-variable.woff2','assets/dm-sans-latin-600.woff2','assets/dm-sans-latin-700.woff2','assets/Inter-LICENSE.txt','assets/DM-Sans-LICENSE.txt']);
+  if (config.localAppSettings===true) {
+    publicFiles.add('application-settings.js');
+    publicFiles.add('assets/application-settings.css');
+  }
   const contentTypes={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.ico':'image/x-icon','.woff2':'font/woff2','.txt':'text/plain; charset=utf-8'};
   async function serveEmsManagement(request,res,url) {
     const unified=config.officeEmsUnifiedNavigation===true && !config.officeEmsManagementDist;
@@ -1241,11 +1252,18 @@ function createPortalServer(options={}) {
     res.writeHead(200,{'Content-Type':contentTypes[path.extname(file)],'Cache-Control':'no-store'});
     return res.end(content);
   }
-  async function serve(res,relative,{pmsLogin=false,officeLogin=false,directoryPage}={}) {
+  async function serve(res,relative,{pmsLogin=false,officeLogin=false,directoryPage,embeddedSettings,accessDeniedPage}={}) {
     const absolute=path.resolve(config.root,relative);
     if (!absolute.startsWith(path.resolve(config.root)+path.sep)) throw new HttpError(404,'Not found.');
     let content;try {content=await fs.readFile(absolute);} catch {throw new HttpError(404,'Not found.');}
-    if(directoryPage){
+    if(accessDeniedPage){
+      if(accessDeniedPage.directory)content=content.toString('utf8')
+        .replace('href="/" class="auth-denied-link">Kembali ke TAGTOG','href="/directory" class="auth-denied-link">Kembali ke Direktori');
+      res.setHeader('Content-Security-Policy',localPageCsp);
+    } else if(embeddedSettings){
+      content=composeSettingsPage(content.toString('utf8'),embeddedSettings);
+      res.setHeader('Content-Security-Policy',localPageCsp+"; frame-src 'self' "+embeddedSettings.map(app=>app.origin).join(' '));
+    } else if(directoryPage){
       content=composeDirectoryPage(content.toString('utf8'),directoryPage.fragment);
       res.setHeader('Content-Security-Policy',localPageCsp);
     } else if(relative==='login.html'&&officeLogin){
@@ -1264,7 +1282,7 @@ function createPortalServer(options={}) {
         .replace('<h1 id="signin-title">Welcome back.</h1>','<h1 id="signin-title" lang="id">Masuk ke PMS</h1>')
         .replace('<p>Sign in with your work account.</p>','<p lang="id">Gunakan email kerja dan password TAGTOG.</p>');
     }
-    res.writeHead(directoryPage?.status ?? 200,{'Content-Type':contentTypes[path.extname(absolute)]||'application/octet-stream','Cache-Control':'no-store'});res.end(content);
+    res.writeHead(accessDeniedPage ? 403 : (directoryPage?.status ?? 200),{'Content-Type':contentTypes[path.extname(absolute)]||'application/octet-stream','Cache-Control':'no-store'});res.end(content);
   }
   async function serveDirectory(request, res, url) {
     const page=isDirectoryPage(url.pathname);
@@ -1280,9 +1298,19 @@ function createPortalServer(options={}) {
   }
   const server=http.createServer(async(request,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');
+    let applicationAccessSession;
     try {
       if (request.headers.host!==new URL(config.portalOrigin).host) throw new HttpError(400,'Open the configured local TAGTOG address.');
       const url=new URL(request.url,config.portalOrigin); const pathname=url.pathname;
+      if (pathname==='/pengaturan' && config.localAppSettings===true) {
+        if (request.method!=='GET') throw new HttpError(405,'Method not allowed.');
+        const session=await authenticate(request,res,{optional:true,allowPasswordSetup:true});
+        if (!session) return redirect(res,'/login?returnTo=%2Fpengaturan');
+        if (session.user.passwordChangeRequired===true) return redirect(res,'/set-password');
+        const embeddedSettings=settingsApplications(config,await allowedApplications(session));
+        if (!embeddedSettings.length) throw new HttpError(403,'Pengaturan aplikasi belum tersedia untuk akun ini.');
+        return await serve(res,'index.html',{embeddedSettings});
+      }
       if (pathname==='/directory' || pathname.startsWith('/directory/')) return await serveDirectory(request,res,url);
       if (pathname==='/office/ems' && officeEmsApp && !officeEmsClients.has(officeEmsApp.companyId)) {
         if (request.method!=='GET' || url.search) throw new HttpError(404,'Not found.');
@@ -1400,8 +1428,9 @@ function createPortalServer(options={}) {
         const job=route.match(/^\/jobs\/([0-9a-f-]+)$/i);if(job&&request.method==='GET')return json(res,200,await dataSync.job(session,job[1]));
         throw new HttpError(404,'Unknown integration action.');
       }
-      if(request.method==='GET'&&/^\/launch\/(pms|crm|ems|ems-scanner)$/.test(pathname)){
+      if(request.method==='GET'&&isApplicationLaunchPath(pathname)){
         const session=await authenticate(request,res),companyId=activeCompany(session.user);
+        applicationAccessSession=session;
         const scanner=pathname==='/launch/ems-scanner';
         const appId=scanner?'ems':pathname.split('/')[2];
         const app=(await allowedApplications(session)).find(app=>app.id===appId);
@@ -1437,6 +1466,7 @@ function createPortalServer(options={}) {
       if (pathname==='/sso/authorize' && request.method==='GET') {
         const sso=validateSsoRequest(url,config);const session=await authenticate(request,res,{optional:true});
         if(!session)return redirect(res,'/login?returnTo='+encodeURIComponent(url.pathname+url.search));
+        applicationAccessSession=session;
         if(activeCompany(session.user)!==sso.companyId||!(await allowedApplications(session)).some(app=>app.clientId===sso.clientId))throw new HttpError(403,'Aplikasi tersebut berada di company lain atau aksesnya belum diberikan.');
         const authorization=await iam(session,'/api/sso/authorize',{method:'POST',body:{clientId:sso.clientId,redirectUri:sso.redirectUri,codeChallenge:sso.codeChallenge,codeChallengeMethod:'S256'}});
         if(session.signingOut || sessions.get(cookieValue(request))!==session || session.expiresAt<=Date.now())throw new HttpError(401,'Please sign in to TAGTOG again.');
@@ -1771,6 +1801,13 @@ function createPortalServer(options={}) {
       const status=known?error.status:500;
       const message=known?error.message:'The portal could not complete this request.';
       if(request.url.startsWith('/api/'))return json(res,status,{error:{message,...(known&&error.code?{code:error.code}:{}),...(error instanceof SyncError&&error.details?{details:error.details}:{})}});
+      if(status===403 && applicationAccessSession && error.code!=='PASSWORD_CHANGE_REQUIRED') {
+        res.setHeader('Vary','Accept');
+        if(acceptsHtml(request)) {
+          const directory=canReviewDirectory(applicationAccessSession);
+          return await serve(res,'application-access-denied.html',{accessDeniedPage:{directory}});
+        }
+      }
       res.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});res.end(message);
     }
   });
