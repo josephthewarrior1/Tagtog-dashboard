@@ -99,7 +99,7 @@ async function fixture(t, options={}){
       return data({subject:'1',companyId:1,scope:'WORKSPACE',canManageEms:state.nativeEmsAdmin===true,...state.emsRights});
     }
     if (route==='/api/tagtog/scanner-access') {
-      assert.equal(new URL(url).origin,'http://127.0.0.1:8190');
+      assert.equal(new URL(url).origin,registration.emsFrontendUrl||'http://127.0.0.1:8190');
       assert.equal(options.headers.Authorization,undefined);
       assert.equal(options.method,'POST');
       assert.equal(options.redirect,'error');
@@ -109,7 +109,7 @@ async function fixture(t, options={}){
       const authorization=state.calls.findLast(call=>call.route==='/api/sso/authorize');
       assert.equal(require('node:crypto').createHash('sha256').update(payload.codeVerifier).digest('base64url'),
         JSON.parse(authorization.body).codeChallenge);
-      return state.scannerScope ? data({scope:state.scannerScope}) : Response.json({}, {status:403});
+      return state.scannerScope ? data({scope:state.scannerScope,canManageEms:state.nativeEmsAdmin===true}) : Response.json({}, {status:403});
     }
     if (registration.officeEmsSettings && route.startsWith('/api/office-ems/')) {
       assert.equal(new URL(url).origin,'http://127.0.0.1:8189');
@@ -149,7 +149,7 @@ async function fixture(t, options={}){
     if(route==='/api/me/systems')return data([...(state.grant?[{id:1,code:'PMS',name:'PMS'}]:[]),...(state.crmGrant?[{id:2,code:'CRM',name:'CRM'}]:[]),...(state.emsGrant?[{id:3,code:'EVENT_ADMIN',name:'EMS'}]:[])]);
     if(route==='/api/me/permissions')return data([]);
     if(route==='/api/roles')return data([{id:1,code:'SUPER_ADMIN',status:'ACTIVE'}]);
-    if(route==='/api/sso/authorize'){if(state.authorizeBarrier){state.authorizeEntered();await state.authorizeBarrier;}return state.grant?data({code:registration.emsScannerOrigin?'p'.repeat(43):'one-use-auth-code',expiresIn:60}):Response.json({}, {status:403});}
+    if(route==='/api/sso/authorize'){if(state.authorizeBarrier){state.authorizeEntered();await state.authorizeBarrier;}return state.grant?data({code:registration.emsScannerOrigin||registration.officeEmsFirstAdminOrigin?'p'.repeat(43):'one-use-auth-code',expiresIn:60}):Response.json({}, {status:403});}
     if(route==='/api/sso/logout')return state.legacyIam?Response.json({}, {status:404}):state.logoutFailure?Response.json({}, {status:503}):new Response(null,{status:204});
     if(route==='/api/auth/logout')return state.basicLogoutFailure?Response.json({}, {status:503}):new Response(null,{status:204});
     if(route==='/api/me/password'||route==='/api/users/2/password'){
@@ -1159,6 +1159,77 @@ test('production Portal limits embedded settings to entitled PMS on the opted-in
   f.state.availableApps=[];
   session=await (await f.request('/api/session',{headers})).json();
   assert.deepEqual(session.embeddedSettingsApps,[]);
+  const denied=await f.request('/pengaturan',{headers:{...headers,Accept:'text/html,application/xhtml+xml'}});
+  assert.equal(denied.status,403);
+  assert.equal(denied.headers.get('location'),null);
+  assert.equal(denied.headers.get('cache-control'),'no-store');
+  assert.equal(denied.headers.get('vary'),'Accept');
+  assert.match(denied.headers.get('content-type'),/^text\/html/);
+  const denial=await denied.text();
+  assert.match(denial,/<h1 id="access-title">Pengaturan belum tersedia<\/h1>/);
+  assert.match(denial,/akses aplikasi dan izin admin di aplikasi tersebut/);
+  assert.match(denial,/href="\/" class="auth-denied-link">Kembali ke TAGTOG/);
+  assert.doesNotMatch(denial,/<iframe\b/);
+
+  const plain=await f.request('/pengaturan',{headers:{...headers,Accept:'text/html;q=0,*/*'}});
+  assert.equal(plain.status,403);
+  assert.match(plain.headers.get('content-type'),/^text\/plain/);
+  assert.equal(await plain.text(),'Pengaturan aplikasi belum tersedia untuk akun ini.');
+});
+
+test('EMS-only office admins use the combined settings with one EMS tab and office users',async t=>{
+  const fs=require('node:fs/promises');
+  const path=require('node:path');
+  const directory=await fs.mkdtemp(path.join(require('node:os').tmpdir(),'tagtog-ems-settings-'));
+  const accountsFile=path.join(directory,'accounts.json');
+  t.after(async()=>{await fs.rm(accountsFile,{force:true});await fs.rmdir(directory);});
+  await fs.writeFile(accountsFile,JSON.stringify(['test@example.invalid']),{mode:0o600});
+  const portalOrigin='https://portal.tagtog.id';
+  const emsFrontendUrl='https://ems-staging.tagtog.id';
+  const emsCallbackUri=emsFrontendUrl+'/api/tagtog/callback';
+  const f=await fixture(t,{companyUser:true,officeStaff:true,portalOrigin,emsEnabled:true,cloneLaunchOnly:true,
+    legacyIamBaseUrl:'http://127.0.0.1:8191',modernIamAccountsFile:accountsFile,
+    emsFrontendUrl,emsBaseUrl:emsFrontendUrl,emsCallbackUri,officeEmsFirstAdminOrigin:emsFrontendUrl,
+    emsSettingsEmbedEnabled:true,pmsSettingsEmbedEnabled:true});
+  f.state.availableApps=[{id:'ems',clientId:'ems-local',frontendUrl:emsFrontendUrl,redirectUri:emsCallbackUri,companyId:1}];
+  f.state.officeAdmin=true;
+  f.state.nativeEmsAdmin=true;
+  f.state.scannerScope='WORKSPACE';
+  const host={Host:'portal.tagtog.id'};
+  const login=await f.request('/api/auth/login',{method:'POST',headers:{...host,Origin:portalOrigin,'Content-Type':'application/json'},
+    body:JSON.stringify({email:'test@example.invalid',password:'private-fixture-password'})});
+  assert.equal(login.status,200);
+  const headers={...host,Cookie:login.headers.get('set-cookie').split(';')[0]};
+  const session=await (await f.request('/api/session',{headers})).json();
+  assert.deepEqual(session.embeddedSettingsApps,['ems']);
+  assert.equal(session.embeddedSettingsOfficeUsers,true);
+  const page=await f.request('/pengaturan',{headers});
+  assert.equal(page.status,200);
+  assert.match(page.headers.get('content-security-policy'),/frame-src 'self' https:\/\/ems-staging\.tagtog\.id$/);
+  const markup=await page.text();
+  assert.match(markup,/role="tab"[^>]+>EMS<\/button>/);
+  assert.match(markup,/https:\/\/ems-staging\.tagtog\.id\/api\/tagtog\/start\?returnTo=%2Ftagtog%2Fsettings/);
+  assert.match(markup,/class="secondary-button application-settings-office" href="\/office">Pengguna Kantor/);
+  assert.doesNotMatch(markup,/role="tab"[^>]+>(?:PMS|CRM)<\/button>/);
+  assert.equal((await f.request('/office',{headers})).status,200);
+
+  for (const scope of ['SCANNER','WORKSPACE']) {
+    f.state.scannerScope=scope;
+    f.state.nativeEmsAdmin=scope==='SCANNER';
+    const restricted=await f.request('/pengaturan',{headers});
+    assert.equal(restricted.status,200);
+    assert.doesNotMatch(await restricted.text(),/role="tablist"|<iframe\b/);
+    const restrictedSession=await (await f.request('/api/session',{headers})).json();
+    assert.deepEqual(restrictedSession.embeddedSettingsApps,[]);
+  }
+
+  f.state.officeAdmin=false;
+  assert.equal((await f.request('/pengaturan',{headers})).status,403);
+  f.state.nativeEmsAdmin=true;
+  const appAdmin=await f.request('/pengaturan',{headers});
+  assert.equal(appAdmin.status,200);
+  assert.doesNotMatch(await appAdmin.text(),/class="secondary-button application-settings-office"/);
+  f.state.availableApps=[];
   assert.equal((await f.request('/pengaturan',{headers})).status,403);
 });
 

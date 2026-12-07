@@ -555,6 +555,10 @@ function createPortalServer(options={}) {
     return session;
   }
   const officeStaffEnabled = session => session.issuer===routing.modern && typeof session.user?.officeAdmin==='boolean';
+  const canOpenOfficeUsers = session => session.issuer===routing.modern && isOfficeAdmin(session.user);
+  const canManageCloneEms = (session, app, rights) => Boolean(officeEmsApp && app===officeEmsApp &&
+    session.issuer===routing.modern && activeCompany(session.user)===officeEmsApp.companyId &&
+    rights?.scope==='WORKSPACE' && rights.canManageEms===true);
   const canReviewDirectory = session => directoryBridges.has(activeCompany(session.user)) && session.issuer===routing.modern &&
     !session.pmsStaff && session.user.actorType!=='SERVICE' && session.user.platformAdmin!==true &&
     session.user.passwordChangeRequired!==true && isOfficeAdmin(session.user);
@@ -582,15 +586,18 @@ function createPortalServer(options={}) {
     });
     const enabled=dataSync.available(activeCompany(session.user));
     const managesStaff=isAdmin(session.user)&&!legacySession(session);
-    const officeEmsSettingsEnabled=!scanner && (Boolean(await visibleOfficeEmsClient(session,available)) ||
-      Boolean(officeEmsApp && ems===officeEmsApp && nativeAccess?.scope==='WORKSPACE' && nativeAccess.canManageEms===true));
+    const emsAdmin=canManageCloneEms(session,ems,nativeAccess);
+    const officeEmsSettingsEnabled=!scanner && (Boolean(await visibleOfficeEmsClient(session,available)) || emsAdmin);
     const roleNavigation=config.officeEmsUnifiedNavigation===true||Boolean(config.officeEmsManagementDist);
     const officeStaffCreationSettings=canChangeStaffCreationSettings(session);
     return {user:session.user,isAdmin:isAdmin(session.user),
       isTagtogAdmin:isTagtogAdmin(session.user),platformAdminManagement:managesStaff&&typeof session.user.passwordChangeRequired==='boolean',
       tagtogAdminPermissions:tagtogPermissions(session.user),officeStaffCreateEnabled:canCreateOfficeStaff(session),
       canReviewDirectory:canReviewDirectory(session),
-      ...(applicationSettingsEnabled?{embeddedSettingsApps:settingsApplications(config,available).map(app=>app.key)}:{}),
+      ...(applicationSettingsEnabled?{
+        embeddedSettingsApps:settingsApplications(config,available,{emsAdmin}).map(app=>app.key),
+        embeddedSettingsOfficeUsers:canOpenOfficeUsers(session),
+      }:{}),
       ...(session.officeCompanyId?{officeLoginPath:officeLoginPath(session.officeCompanyId)}:{}),
       officeStaffPasswordEnabled:canChangeOfficeStaffPassword(session),
       officeStaffEnabled:officeStaffEnabled(session),officeStaffCreationSettings,officeOwnerOnCreate:officeOwnerOnCreate(session),officeEmsSettingsEnabled,officeEmsRegistryEnabled:officeEmsSettingsEnabled&&Boolean(config.officeEmsManagementDist),officeEmsRoleAdminEnabled:officeEmsSettingsEnabled&&roleNavigation,officeAdmin:isOfficeAdmin(session.user),centralPermissions:!!centralPermissions&&managesStaff,centralAccountManagement:centralPermissions?.accountManagement===true&&managesStaff,applicationOwnedPermissions:applicationOwnedPermissions&&managesStaff,canChangePassword:canChangePassword(session),...(session.pmsStaff?{signInWorkspace:'pms'}:{}),accountApplicationSettings:!!accountAppAccess&&isAdmin(session.user),packageAccessPolicy:packageAccessPolicy&&managesStaff,...(pmsStaffOnboarding&&isAdmin(session.user)?{pmsStaffOnboardingCompanyId:config.companyId}:{}),csrfToken:session.csrfToken,apps,hasWorkspaceApplications:hasWorkspaceApplications&&!legacySession(session),systems:systems||[],permissions:permissions||[],dataSync:{enabled,available:enabled&&['pms','crm','ems'].every(id=>apps.some(app=>app.id===id))}};
@@ -1253,17 +1260,25 @@ function createPortalServer(options={}) {
     res.writeHead(200,{'Content-Type':contentTypes[path.extname(file)],'Cache-Control':'no-store'});
     return res.end(content);
   }
-  async function serve(res,relative,{pmsLogin=false,officeLogin=false,directoryPage,embeddedSettings,accessDeniedPage}={}) {
+  async function serve(res,relative,{pmsLogin=false,officeLogin=false,directoryPage,settingsPage,accessDeniedPage}={}) {
     const absolute=path.resolve(config.root,relative);
     if (!absolute.startsWith(path.resolve(config.root)+path.sep)) throw new HttpError(404,'Not found.');
     let content;try {content=await fs.readFile(absolute);} catch {throw new HttpError(404,'Not found.');}
     if(accessDeniedPage){
-      if(accessDeniedPage.directory)content=content.toString('utf8')
+      if(accessDeniedPage.settings){
+        content=content.toString('utf8')
+          .replaceAll('Akses aplikasi belum tersedia','Pengaturan belum tersedia')
+          .replace(
+            'Akunmu belum punya akses ke aplikasi ini untuk kantor tersebut. Minta admin kantor memeriksa akses akunmu.',
+            'Akunmu perlu akses aplikasi dan izin admin di aplikasi tersebut. Minta admin kantor memeriksa akses akunmu.'
+          );
+      } else if(accessDeniedPage.directory)content=content.toString('utf8')
         .replace('href="/" class="auth-denied-link">Kembali ke TAGTOG','href="/directory" class="auth-denied-link">Kembali ke Direktori');
       res.setHeader('Content-Security-Policy',localPageCsp);
-    } else if(embeddedSettings){
-      content=composeSettingsPage(content.toString('utf8'),embeddedSettings);
-      res.setHeader('Content-Security-Policy',localPageCsp+"; frame-src 'self' "+embeddedSettings.map(app=>app.origin).join(' '));
+    } else if(settingsPage){
+      const {applications,officeUsers}=settingsPage;
+      content=composeSettingsPage(content.toString('utf8'),applications,{officeUsers});
+      res.setHeader('Content-Security-Policy',localPageCsp+"; frame-src "+["'self'",...applications.map(app=>app.origin)].join(' '));
     } else if(directoryPage){
       content=composeDirectoryPage(content.toString('utf8'),directoryPage.fragment);
       res.setHeader('Content-Security-Policy',localPageCsp);
@@ -1308,9 +1323,18 @@ function createPortalServer(options={}) {
         const session=await authenticate(request,res,{optional:true,allowPasswordSetup:true});
         if (!session) return redirect(res,'/login?returnTo=%2Fpengaturan');
         if (session.user.passwordChangeRequired===true) return redirect(res,'/set-password');
-        const embeddedSettings=settingsApplications(config,await allowedApplications(session));
-        if (!embeddedSettings.length) throw new HttpError(403,'Pengaturan aplikasi belum tersedia untuk akun ini.');
-        return await serve(res,'index.html',{embeddedSettings});
+        const available=await allowedApplications(session);
+        const ems=officeEmsApp && available.includes(officeEmsApp) ? officeEmsApp : null;
+        const emsAdmin=config.emsSettingsEmbedEnabled===true && ems!==null &&
+          canManageCloneEms(session,ems,await probeEmsScope(session,ems));
+        const applications=settingsApplications(config,available,{emsAdmin});
+        const officeUsers=canOpenOfficeUsers(session);
+        if (!applications.length && !officeUsers) {
+          res.setHeader('Vary','Accept');
+          if(acceptsHtml(request)) return await serve(res,'application-access-denied.html',{accessDeniedPage:{settings:true}});
+          throw new HttpError(403,'Pengaturan aplikasi belum tersedia untuk akun ini.');
+        }
+        return await serve(res,'index.html',{settingsPage:{applications,officeUsers}});
       }
       if (pathname==='/directory' || pathname.startsWith('/directory/')) return await serveDirectory(request,res,url);
       if (pathname==='/office/ems' && officeEmsApp && !officeEmsClients.has(officeEmsApp.companyId)) {
@@ -1320,7 +1344,7 @@ function createPortalServer(options={}) {
         if (session.issuer!==routing.modern || activeCompany(session.user)!==officeEmsApp.companyId ||
             !(await allowedApplications(session)).includes(officeEmsApp)) throw new HttpError(403,'Akses EMS belum tersedia.');
         const rights=await probeEmsScope(session,officeEmsApp);
-        if (rights?.scope!=='WORKSPACE'||rights.canManageEms!==true) {
+        if (!canManageCloneEms(session,officeEmsApp,rights)) {
           throw new HttpError(403,'Akses ini memerlukan Super Admin EMS di kantor ini.');
         }
         const start=new URL('/api/tagtog/start',officeEmsApp.frontendUrl);
@@ -1787,7 +1811,7 @@ function createPortalServer(options={}) {
           return redirect(res,platformAdminPage);
         }
         if(pathname==='/office'){
-          if(session.issuer!==routing.modern||!isOfficeAdmin(session.user))return redirect(res,'/');
+          if(!canOpenOfficeUsers(session))return redirect(res,'/');
           return await serve(res,'office.html');
         }
         return await serve(res,pathname==='/admin/ai-quota'?'ai-quota.html':
@@ -1863,6 +1887,9 @@ async function loadConfig(environment = process.env) {
   if (environment.TAGTOG_PMS_ENABLED) portal.pmsEnabled = environment.TAGTOG_PMS_ENABLED === 'true';
   if (environment.TAGTOG_PMS_SETTINGS_EMBED_ENABLED !== undefined) {
     portal.pmsSettingsEmbedEnabled = environment.TAGTOG_PMS_SETTINGS_EMBED_ENABLED === 'true';
+  }
+  if (environment.TAGTOG_EMS_SETTINGS_EMBED_ENABLED !== undefined) {
+    portal.emsSettingsEmbedEnabled = environment.TAGTOG_EMS_SETTINGS_EMBED_ENABLED === 'true';
   }
   if (environment.TAGTOG_CRM_ENABLED) portal.crmEnabled = environment.TAGTOG_CRM_ENABLED === 'true';
   if (environment.TAGTOG_EMS_ENABLED) portal.emsEnabled = environment.TAGTOG_EMS_ENABLED === 'true';

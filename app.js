@@ -462,7 +462,6 @@
       $('#access-nav span').textContent=managesPackages?'Kantor yang ditangani':'Kantor & Pengguna';
       $('#access-nav').hidden=!canOpenAdmin;
       $('#platform-admin-nav').hidden=!(data.isAdmin===true&&data.platformAdminManagement===true);
-      $('#office-nav').hidden=!(data.officeStaffEnabled===true && data.user.officeAdmin===true);
       $('#directory-nav').hidden=data.canReviewDirectory!==true;
       $('#ai-quota-nav').hidden=!data.isAdmin;
       $('#manage-access-link').firstChild.textContent=managesPackages?'Lihat kantor ':'Kantor & Pengguna ';

@@ -4,6 +4,7 @@
   if (!view) return;
 
   const tabs = [...view.querySelectorAll('[role="tab"]')];
+  if (!tabs.length) return;
   const panels = tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')));
 
   function select(index, focus = false) {

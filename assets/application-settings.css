@@ -6,6 +6,18 @@ body[data-workspace-view="settings"] #main-content > .content-wrap > :not(.appli
   min-width: 0;
 }
 
+.application-settings-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.application-settings-office {
+  min-height: 44px;
+}
+
 .application-settings-view h1 {
   margin: 0;
   font-size: clamp(1.6rem, 4vw, 2.15rem);

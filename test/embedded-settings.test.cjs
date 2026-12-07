@@ -47,3 +47,13 @@ test('live PMS settings require explicit enablement, the canonical workspace, an
   const page = composeSettingsPage(template, offered);
   assert.match(page, /https:\/\/pms\.tagtog\.id\/api\/tagtog\/start\?returnTo=%2Fadmin%2Ftagtog-settings/);
 });
+
+test('the live EMS tab requires the clone origin, explicit enablement and native admin access', () => {
+  const live = { portalOrigin: 'https://portal.tagtog.id', emsSettingsEmbedEnabled: true, pmsSettingsEmbedEnabled: true };
+  const ems = { id: 'ems', frontendUrl: 'https://ems-staging.tagtog.id' };
+  const pms = { id: 'pms', frontendUrl: 'https://pms.tagtog.id' };
+  assert.deepEqual(settingsApplications(live, [ems, pms], { emsAdmin: true }).map(app => app.key), ['pms', 'ems']);
+  assert.deepEqual(settingsApplications(live, [ems]), []);
+  assert.deepEqual(settingsApplications(live, [{ ...ems, frontendUrl: 'https://admin.ems.kimcommunication.com' }], { emsAdmin: true }), []);
+  assert.deepEqual(settingsApplications({ ...live, emsSettingsEmbedEnabled: false }, [ems], { emsAdmin: true }), []);
+});

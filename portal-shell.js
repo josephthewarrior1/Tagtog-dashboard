@@ -2,13 +2,23 @@
   'use strict';
   window.renderTagtogSettingsNavigation = (session, hasEms) => {
     const embedded = document.getElementById('embedded-settings-nav');
-    if (embedded) embedded.hidden = !session?.embeddedSettingsApps?.length;
+    const office = document.getElementById('office-nav');
+    const officeInSettings = session?.embeddedSettingsOfficeUsers === true;
+    if (embedded) {
+      embedded.hidden = !session?.embeddedSettingsApps?.length && !officeInSettings;
+      if (officeInSettings && document.body.classList.contains('office-page')) {
+        embedded.classList.add('active');
+        embedded.setAttribute('aria-current', 'location');
+      }
+    }
+    if (office && session) office.hidden = officeInSettings || !(session.officeStaffEnabled && session.user?.officeAdmin);
     const nav = document.querySelector('.application-settings-nav');
     if (!nav) return;
     const fullMenu = session?.officeEmsRegistryEnabled === true;
     const roleMenu = session?.officeEmsRoleAdminEnabled === true;
     const settingsLink = session?.officeEmsSettingsEnabled === true;
-    nav.hidden = !hasEms || !(fullMenu || roleMenu || settingsLink);
+    nav.hidden = !hasEms || session?.embeddedSettingsApps?.includes('ems') === true ||
+      !(fullMenu || roleMenu || settingsLink);
     if (nav.hidden) {
       nav.replaceChildren();
       return;
