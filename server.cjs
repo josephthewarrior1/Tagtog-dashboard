@@ -17,7 +17,7 @@ const {createIamRouting,createLoginRoutingLookup,validateLoginLookupConfig,norma
 const {createAccountApplicationAccess}=require('./account-application-access.cjs');
 const {readDirectoryApplicationMappings}=require('./directory-application-mappings.cjs');
 const {composeDirectoryPage,createDirectoryBridge,isDirectoryPage,isDirectoryAction}=require('./directory-pilot.cjs');
-const {composeSettingsPage,settingsApplications}=require('./embedded-settings.cjs');
+const {composeSettingsPage,embeddedSettingsEnabled,settingsApplications}=require('./embedded-settings.cjs');
 const {createPmsStaffOnboarding,needsLink}=require('./pms-staff-onboarding.cjs');
 const {createStaffProvisioning}=require('./staff-provisioning.cjs');
 const {readEnrollment,enrollOfficeEmsUser}=require('./office-ems-enrollment.cjs');
@@ -251,6 +251,7 @@ function createPortalServer(options={}) {
     if (!['http:','https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error('Invalid '+name);
     config[name]=parsed.origin;
   }
+  const applicationSettingsEnabled=embeddedSettingsEnabled(config);
   const directoryBridges = new Map();
   if (config.directoryPilots !== undefined && !Array.isArray(config.directoryPilots)) {
     throw new Error('Invalid local Directory pilots');
@@ -589,7 +590,7 @@ function createPortalServer(options={}) {
       isTagtogAdmin:isTagtogAdmin(session.user),platformAdminManagement:managesStaff&&typeof session.user.passwordChangeRequired==='boolean',
       tagtogAdminPermissions:tagtogPermissions(session.user),officeStaffCreateEnabled:canCreateOfficeStaff(session),
       canReviewDirectory:canReviewDirectory(session),
-      ...(config.localAppSettings===true?{embeddedSettingsApps:settingsApplications(config,available).map(app=>app.key)}:{}),
+      ...(applicationSettingsEnabled?{embeddedSettingsApps:settingsApplications(config,available).map(app=>app.key)}:{}),
       ...(session.officeCompanyId?{officeLoginPath:officeLoginPath(session.officeCompanyId)}:{}),
       officeStaffPasswordEnabled:canChangeOfficeStaffPassword(session),
       officeStaffEnabled:officeStaffEnabled(session),officeStaffCreationSettings,officeOwnerOnCreate:officeOwnerOnCreate(session),officeEmsSettingsEnabled,officeEmsRegistryEnabled:officeEmsSettingsEnabled&&Boolean(config.officeEmsManagementDist),officeEmsRoleAdminEnabled:officeEmsSettingsEnabled&&roleNavigation,officeAdmin:isOfficeAdmin(session.user),centralPermissions:!!centralPermissions&&managesStaff,centralAccountManagement:centralPermissions?.accountManagement===true&&managesStaff,applicationOwnedPermissions:applicationOwnedPermissions&&managesStaff,canChangePassword:canChangePassword(session),...(session.pmsStaff?{signInWorkspace:'pms'}:{}),accountApplicationSettings:!!accountAppAccess&&isAdmin(session.user),packageAccessPolicy:packageAccessPolicy&&managesStaff,...(pmsStaffOnboarding&&isAdmin(session.user)?{pmsStaffOnboardingCompanyId:config.companyId}:{}),csrfToken:session.csrfToken,apps,hasWorkspaceApplications:hasWorkspaceApplications&&!legacySession(session),systems:systems||[],permissions:permissions||[],dataSync:{enabled,available:enabled&&['pms','crm','ems'].every(id=>apps.some(app=>app.id===id))}};
@@ -1215,7 +1216,7 @@ function createPortalServer(options={}) {
     try{await config.ensureInstance(companyId,app,backendOnly);}catch{throw new HttpError(503,'Workspace kantor sedang tidak tersedia. Coba lagi sebentar.');}
   }
   const publicFiles=new Set(['login.js','logout.js','set-password.js','auth.css','styles.css','app.js','config.js','admin.js','admin.css','office.js','office.css','integration.js','integration.css','classification-ui.js','sync-alerts-ui.js','ai-quota.js','ai-quota.css','theme.css','portal-shell.js','profile-password.js','account-menu.js','assets/company-directory.css','assets/inter-variable.woff2','assets/dm-sans-latin-600.woff2','assets/dm-sans-latin-700.woff2','assets/Inter-LICENSE.txt','assets/DM-Sans-LICENSE.txt']);
-  if (config.localAppSettings===true) {
+  if (applicationSettingsEnabled) {
     publicFiles.add('application-settings.js');
     publicFiles.add('assets/application-settings.css');
   }
@@ -1302,7 +1303,7 @@ function createPortalServer(options={}) {
     try {
       if (request.headers.host!==new URL(config.portalOrigin).host) throw new HttpError(400,'Open the configured local TAGTOG address.');
       const url=new URL(request.url,config.portalOrigin); const pathname=url.pathname;
-      if (pathname==='/pengaturan' && config.localAppSettings===true) {
+      if (pathname==='/pengaturan' && applicationSettingsEnabled) {
         if (request.method!=='GET') throw new HttpError(405,'Method not allowed.');
         const session=await authenticate(request,res,{optional:true,allowPasswordSetup:true});
         if (!session) return redirect(res,'/login?returnTo=%2Fpengaturan');
@@ -1860,6 +1861,9 @@ async function loadConfig(environment = process.env) {
     if (environment[name]) portal[field] = environment[name];
   }
   if (environment.TAGTOG_PMS_ENABLED) portal.pmsEnabled = environment.TAGTOG_PMS_ENABLED === 'true';
+  if (environment.TAGTOG_PMS_SETTINGS_EMBED_ENABLED !== undefined) {
+    portal.pmsSettingsEmbedEnabled = environment.TAGTOG_PMS_SETTINGS_EMBED_ENABLED === 'true';
+  }
   if (environment.TAGTOG_CRM_ENABLED) portal.crmEnabled = environment.TAGTOG_CRM_ENABLED === 'true';
   if (environment.TAGTOG_EMS_ENABLED) portal.emsEnabled = environment.TAGTOG_EMS_ENABLED === 'true';
   if (environment.TAGTOG_PACKAGE_ACCESS_POLICY_ENABLED) portal.packageAccessPolicy = environment.TAGTOG_PACKAGE_ACCESS_POLICY_ENABLED === 'true';

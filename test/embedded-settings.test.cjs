@@ -4,7 +4,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { composeSettingsPage, settingsApplications } = require('../embedded-settings.cjs');
+const { composeSettingsPage, embeddedSettingsEnabled, settingsApplications } = require('../embedded-settings.cjs');
 
 const config = { localAppSettings: true, portalOrigin: 'http://127.0.0.1:19720' };
 const entitlement = (id, port) => ({ id, frontendUrl: 'http://127.0.0.1:' + port });
@@ -29,4 +29,21 @@ test('PMS settings use the portal shell with a lazy same-workspace frame and acc
   assert.ok(page.includes('http://127.0.0.1:19747/api/tagtog/start?returnTo=%2Fadmin%2Ftagtog-settings'));
   assert.doesNotMatch(page, /<iframe[^>]*\ssrc=/);
   assert.doesNotMatch(page, /allow-top-navigation/);
+});
+
+test('live PMS settings require explicit enablement, the canonical workspace, and the exact PMS entitlement', () => {
+  const live = { portalOrigin: 'https://portal.tagtog.id', pmsSettingsEmbedEnabled: true };
+  const livePms = { id: 'pms', frontendUrl: 'https://pms.tagtog.id' };
+  assert.equal(embeddedSettingsEnabled(live), true);
+  assert.equal(embeddedSettingsEnabled({ portalOrigin: live.portalOrigin, localAppSettings: true }), false);
+  assert.equal(embeddedSettingsEnabled({ ...live, portalOrigin: 'https://test-portal.tagtog.id' }), false);
+  assert.equal(embeddedSettingsEnabled({ ...config, localAppSettings: false, pmsSettingsEmbedEnabled: true }), false);
+  assert.deepEqual(settingsApplications(live, [entitlement('pms', 19747)]), []);
+  assert.deepEqual(settingsApplications(live, [{ ...livePms, frontendUrl: 'https://pms-staging.tagtog.id' }]), []);
+  assert.deepEqual(settingsApplications(live, [{ ...livePms, id: 'ems' }]), []);
+  const offered = settingsApplications(live, [livePms, { id: 'crm', frontendUrl: 'https://crm-staging.tagtog.id' }]);
+  assert.deepEqual(offered.map(app => app.key), ['pms']);
+  const template = readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+  const page = composeSettingsPage(template, offered);
+  assert.match(page, /https:\/\/pms\.tagtog\.id\/api\/tagtog\/start\?returnTo=%2Fadmin%2Ftagtog-settings/);
 });

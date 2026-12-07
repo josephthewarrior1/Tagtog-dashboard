@@ -1,13 +1,21 @@
 'use strict';
 
 const workspace = 'http://127.0.0.1:19720';
+const liveWorkspace = 'https://portal.tagtog.id';
 const routes = [
   { key: 'pms', label: 'PMS', origin: 'http://127.0.0.1:19747', pane: '/admin/tagtog-settings' },
 ];
+const livePms = { key: 'pms', label: 'PMS', origin: 'https://pms.tagtog.id', pane: '/admin/tagtog-settings' };
+
+function embeddedSettingsEnabled(config) {
+  return (config.portalOrigin === workspace && config.localAppSettings === true)
+    || (config.portalOrigin === liveWorkspace && config.pmsSettingsEmbedEnabled === true);
+}
 
 function settingsApplications(config, entitlements) {
-  if (config.localAppSettings !== true || config.portalOrigin !== workspace) return [];
-  return routes.filter(route => entitlements.some(app => app.id === route.key && app.frontendUrl === route.origin));
+  if (!embeddedSettingsEnabled(config)) return [];
+  const offered = config.portalOrigin === liveWorkspace ? [livePms] : routes;
+  return offered.filter(route => entitlements.some(app => app.id === route.key && app.frontendUrl === route.origin));
 }
 
 function composeSettingsPage(template, applications) {
@@ -35,4 +43,4 @@ function composeSettingsPage(template, applications) {
     </section>`);
 }
 
-module.exports = { composeSettingsPage, settingsApplications };
+module.exports = { composeSettingsPage, embeddedSettingsEnabled, settingsApplications };

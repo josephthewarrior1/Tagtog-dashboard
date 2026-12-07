@@ -1129,6 +1129,39 @@ test('direct authorization for another registered company fails before issuing a
   q.set('redirect_uri','http://127.0.0.1:8184/api/tagtog/callback');assert.equal((await f.request('/sso/authorize?'+q,{headers:{Cookie:auth.cookie}})).status,400);
 });
 
+test('production Portal limits embedded settings to entitled PMS on the opted-in canonical origin',async t=>{
+  const portalOrigin='https://portal.tagtog.id';
+  const pmsFrontendUrl='https://pms.tagtog.id';
+  const pmsCallbackUri=pmsFrontendUrl+'/api/tagtog/callback';
+  const options={companyUser:true,portalOrigin,pmsFrontendUrl,pmsCallbackUri};
+  const disabled=await fixture(t,options);
+  const anonymous={Host:'portal.tagtog.id'};
+  assert.equal((await disabled.request('/pengaturan',{headers:anonymous})).status,404);
+  assert.equal((await disabled.request('/application-settings.js',{headers:anonymous})).status,404);
+
+  const f=await fixture(t,{...options,pmsSettingsEmbedEnabled:true});
+  const gated=await f.request('/pengaturan',{headers:anonymous});
+  assert.equal(gated.status,303);
+  assert.equal(gated.headers.get('location'),'/login?returnTo=%2Fpengaturan');
+  f.state.availableApps=[{id:'pms',clientId:'pms-local',frontendUrl:pmsFrontendUrl,redirectUri:pmsCallbackUri,companyId:1}];
+  const login=await f.request('/api/auth/login',{method:'POST',headers:{...anonymous,Origin:portalOrigin,'Content-Type':'application/json'},
+    body:JSON.stringify({email:'test@example.invalid',password:'private-fixture-password'})});
+  assert.equal(login.status,200);
+  const headers={...anonymous,Cookie:login.headers.get('set-cookie').split(';')[0]};
+  let session=await (await f.request('/api/session',{headers})).json();
+  assert.deepEqual(session.embeddedSettingsApps,['pms']);
+  const page=await f.request('/pengaturan',{headers});
+  assert.equal(page.status,200);
+  assert.match(page.headers.get('content-security-policy'),/frame-src 'self' https:\/\/pms\.tagtog\.id$/);
+  assert.match(await page.text(),/https:\/\/pms\.tagtog\.id\/api\/tagtog\/start\?returnTo=%2Fadmin%2Ftagtog-settings/);
+  assert.equal((await f.request('/application-settings.js',{headers:anonymous})).status,200);
+
+  f.state.availableApps=[];
+  session=await (await f.request('/api/session',{headers})).json();
+  assert.deepEqual(session.embeddedSettingsApps,[]);
+  assert.equal((await f.request('/pengaturan',{headers})).status,403);
+});
+
 test('denied browser application navigation shows safe recovery for the current account',async t=>{
   const f=await fixture(t,{companyUser:true,officeStaff:true,crmEnabled:true,
     directoryPilot:{companyId:1,key:'d'.repeat(64)}});
