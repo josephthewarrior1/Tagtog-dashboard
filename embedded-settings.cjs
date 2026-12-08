@@ -1,28 +1,40 @@
 'use strict';
 
-const workspace = 'http://127.0.0.1:19720';
 const liveWorkspace = 'https://portal.tagtog.id';
-const routes = [
-  { key: 'pms', label: 'PMS', origin: 'http://127.0.0.1:19747', pane: '/admin/tagtog-settings' },
-];
+const localWorkspaces = new Map([
+  ['http://127.0.0.1:19720', [
+    { key: 'pms', label: 'PMS', origin: 'http://127.0.0.1:19747', pane: '/admin/tagtog-settings' },
+    { key: 'crm', label: 'CRM', origin: 'http://127.0.0.1:19743', pane: '/tagtog/settings' },
+    { key: 'ems', label: 'EMS', origin: 'http://127.0.0.1:19749', pane: '/tagtog/settings' },
+  ]],
+  ['http://127.0.0.1:19820', [
+    { key: 'pms', label: 'PMS', origin: 'http://127.0.0.1:19847', pane: '/admin/tagtog-settings' },
+    { key: 'ems', label: 'EMS', origin: 'http://127.0.0.1:19849', pane: '/tagtog/settings' },
+  ]],
+]);
 const livePms = { key: 'pms', label: 'PMS', origin: 'https://pms.tagtog.id', pane: '/admin/tagtog-settings' };
+const liveCrm = { key: 'crm', label: 'CRM', origin: 'https://crm-staging.tagtog.id', pane: '/tagtog/settings' };
 const liveEms = { key: 'ems', label: 'EMS', origin: 'https://ems-staging.tagtog.id', pane: '/tagtog/settings' };
 
 function embeddedSettingsEnabled(config) {
-  return (config.portalOrigin === workspace && config.localAppSettings === true)
+  return (localWorkspaces.has(config.portalOrigin) && config.localAppSettings === true)
     || (config.portalOrigin === liveWorkspace &&
-      (config.pmsSettingsEmbedEnabled === true || config.emsSettingsEmbedEnabled === true));
+      (config.pmsSettingsEmbedEnabled === true || config.crmSettingsEmbedEnabled === true || config.emsSettingsEmbedEnabled === true));
 }
 
-function settingsApplications(config, entitlements, { emsAdmin = false } = {}) {
+function settingsApplications(config, entitlements, { pmsAdmin = false, crmAdmin = false, emsAdmin = false } = {}) {
   if (!embeddedSettingsEnabled(config)) return [];
+  const localRoutes = localWorkspaces.get(config.portalOrigin);
+  const allowed = {
+    pms: pmsAdmin && (localRoutes || config.pmsSettingsEmbedEnabled === true),
+    crm: crmAdmin && config.crmSettingsEmbedEnabled === true,
+    ems: emsAdmin && config.emsSettingsEmbedEnabled === true,
+  };
   const offered = config.portalOrigin === liveWorkspace
-    ? [
-      ...(config.pmsSettingsEmbedEnabled === true ? [livePms] : []),
-      ...(config.emsSettingsEmbedEnabled === true && emsAdmin ? [liveEms] : []),
-    ]
-    : routes;
-  return offered.filter(route => entitlements.some(app => app.id === route.key && app.frontendUrl === route.origin));
+    ? [livePms, liveCrm, liveEms]
+    : localRoutes;
+  return offered.filter(route => allowed[route.key] &&
+    entitlements.some(app => app.id === route.key && app.frontendUrl === route.origin));
 }
 
 function composeSettingsPage(template, applications, { officeUsers = false } = {}) {

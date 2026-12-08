@@ -3,6 +3,10 @@ services:
     ports:
       - "127.0.0.1:19749:19749"
 
+  portal:
+    volumes:
+      - ${TAGTOG_RUNTIME_DIR}/ems/ems.json:/run/tagtog/ems.json:ro
+
   ems-api:
     image: eclipse-temurin:21-jre-alpine
     user: '10001:10001'

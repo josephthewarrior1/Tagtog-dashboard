@@ -112,11 +112,14 @@
 
   function cardMarkup(application) {
     const url = getApplicationUrl(application.id);
+    const unready = portalSession?.apps?.find(app => app.id === application.id)?.profileReady === false;
     const scanner = application.id === 'ems-scanner';
     const actionContent = `<span>Open ${application.name}</span><span class="action-arrow">${icon("arrow")}</span>`;
     const action = url
       ? `<a class="app-open" href="${escapeHtml(url)}"${launchTarget(application.id)} aria-label="Open ${application.name}${launchTarget(application.id) ? ' in a new tab' : ''}">${actionContent}</a>`
-      : `<button class="app-open" type="button" data-open-app="${application.id}" aria-label="Open ${application.name} preview">${actionContent}</button>`;
+      : unready
+        ? `<button class="app-open" type="button" data-open-app="${application.id}">Profil belum siap <span class="action-arrow">${icon("arrow")}</span></button>`
+        : `<button class="app-open" type="button" data-open-app="${application.id}" aria-label="Open ${application.name} preview">${actionContent}</button>`;
 
     return `
       <article class="app-card ${application.id}" aria-labelledby="${application.id}-title">
@@ -187,7 +190,8 @@
   }
 
   function openApplication(id, trigger) {
-    if (!portalSession?.apps?.some(app => app.id === id)) return;
+    const access = portalSession?.apps?.find(app => app.id === id);
+    if (!access) return;
     const application = applications.find(item => item.id === id);
     if (!application) return;
     const url = getApplicationUrl(id);
@@ -203,6 +207,18 @@
       return;
     }
 
+    if (access.profileReady === false) {
+      openDialog(`
+        <span class="dialog-icon ${id}">${icon(application.icon)}</span>
+        <h2 id="dialog-title">Profil ${application.name} belum siap</h2>
+        <p class="dialog-copy">${access.profileStatus === 'unknown'
+          ? 'Status profil belum bisa diperiksa. Coba lagi atau hubungi Admin TAGTOG.'
+          : 'Akses aplikasi sudah diberikan. Minta Admin TAGTOG memeriksa penyiapan profilmu.'}</p>
+        <div class="dialog-actions"><button class="primary-button" type="button" data-action="close-dialog" data-autofocus>Kembali</button></div>
+      `, returnTarget);
+      return;
+    }
+
     openDialog(`
       <span class="dialog-icon ${application.id}">${icon(application.icon)}</span>
       <p class="dialog-eyebrow">APPLICATION PREVIEW</p>
@@ -215,7 +231,9 @@
   }
 
   function openApplicationDetails(id, trigger) {
-    if (!portalSession?.apps?.some(app => app.id === id)) return;
+    const access = portalSession?.apps?.find(app => app.id === id);
+    if (!access) return;
+    if (access.profileReady === false) return openApplication(id, trigger);
     const application = applications.find(item => item.id === id);
     if (!application) return;
     const url = getApplicationUrl(id);
@@ -443,6 +461,15 @@
       const data=await response.json();
       if(generation!==sessionGeneration)return;
       if(!response.ok)throw new Error(data.error?.message||'Unable to load your workspace.');
+      if (settingsView) {
+        const activeTabs = $$('.application-settings-tabs [role="tab"]').map(tab => tab.id.replace('settings-tab-', ''));
+        const currentTabs = data.embeddedSettingsApps ?? [];
+        const officeUsers = Boolean($('.application-settings-office'));
+        if (activeTabs.join(',') !== currentTabs.join(',') || officeUsers !== (data.embeddedSettingsOfficeUsers === true)) {
+          location.reload();
+          return;
+        }
+      }
       portalSession=data;
       window.TagtogSyncAlerts?.setSession({available:data.dataSync?.available===true,companyId:data.user.company?.id,userId:data.user.id});
       clearTimeout(packageRefreshTimer);

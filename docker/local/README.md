@@ -43,3 +43,24 @@ docker compose @settings up -d --build ems-api ems-web
 Setelah EMS API siap, jalankan `node ./docker/local/prepare-ems-fixture.cjs "<folder suite lokal>" access` untuk memberikan akses pada akun uji KIM. Masuk lewat [portal lokal](http://127.0.0.1:19720/login), buka EMS lalu **Event → Booths → New booth**. Cari `HPE Indonesia` di **Perusahaan dari Direktori TAGTOG**, pilih profil, dan simpan booth. Nama dan ID yang tersimpan berasal dari profil bersama.
 
 Untuk melihat proses dan log, jalankan `docker compose` dengan file Compose dan env yang sama, lalu tambahkan `ps` atau `logs --tail 100`.
+
+## Uji akses staf dan Pengaturan
+
+Pakai build backend PMS, CRM, dan EMS clone yang mendukung penyiapan profil staf. Pada bagian `portal` di konfigurasi Docker lokal, isi `nativeApplicationProfiles` untuk instance yang sudah diperbarui. Ganti `3` dengan ID kantor uji lokal.
+
+```json
+{
+  "nativeApplicationProfiles": [
+    { "companyId": 3, "app": "pms" },
+    { "companyId": 3, "app": "crm" },
+    { "companyId": 3, "app": "ems" }
+  ],
+  "officeStaffPmsProvisioning": true,
+  "crmSettingsEmbedEnabled": true,
+  "emsSettingsEmbedEnabled": true
+}
+```
+
+Portal memeriksa kesiapan profil dan hak Pengaturan PMS dan CRM melalui backend yang terdaftar di loopback. Jika alamat API publik digunakan untuk kartu, tentukan `baseUrl` internal yang terpisah di entri profil. Untuk tab CRM, frontend perlu konfigurasi `CRM_TAGTOG_SETTINGS_EMBED_ORIGIN` yang cocok dengan alamat Portal lokal. Compose EMS memasang registrasi SSO lokal agar Portal bisa membaca izin Pengaturan EMS.
+
+Aktifkan `officeStaffPmsProvisioning` setelah backend PMS mendukung endpoint penyiapan staf kantor dan bisa membaca daftar staf dari IAM yang sama. Portal menyiapkan profil User PMS setelah Admin Kantor memberi akses. Simpan ulang akses pada akun yang sama jika penyiapan perlu dicoba lagi.

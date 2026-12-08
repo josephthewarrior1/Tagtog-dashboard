@@ -234,6 +234,18 @@
     };
   }
 
+  function staffSetupMessage(setup, saved) {
+    const pms = setup?.profiles?.find(profile => profile.application === 'PMS');
+    if (pms?.state === 'ready') {
+      return saved + ' Staf sudah bisa masuk ke PMS.' +
+        (setup.pending ? ' Profil aplikasi lain masih perlu disiapkan.' : '');
+    }
+    if (pms?.state === 'review') return saved + ' Profil lama di PMS perlu diperiksa oleh Admin TAGTOG.';
+    if (pms?.state === 'inactive') return saved + ' Profil PMS belum aktif.';
+    if (pms?.state === 'pending') return saved + ' Profil PMS belum siap. Buka Kelola dan simpan akses lagi untuk mencoba ulang.';
+    return saved + (setup?.pending ? ' Profil di aplikasi kantor masih perlu disiapkan.' : '');
+  }
+
   function create() {
     const name = field('Nama lengkap', 'fullName', 'text', 'name');
     name.input.maxLength = 160;
@@ -246,7 +258,8 @@
     password.input.setAttribute('aria-describedby', help.id);
     password.wrapper.append(help);
     const access = directory.supportsPackageAccessOnCreate === true ||
-      (directory.supportsPackageAccessOnCreate===undefined && session.officeLoginPath) ? applicationAccessFields() : null;
+      (directory.supportsPackageAccessOnCreate===undefined && session.officeLoginPath)
+      ? applicationAccessFields({ selected: [] }) : null;
     open('Tambah staf', 'Buat akun', [
       element('p', 'Akun TAGTOG untuk ' + directory.company.name + '.', 'office-dialog-copy'),
       name.wrapper, email.wrapper, password.wrapper,
@@ -260,9 +273,7 @@
         fullName: name.input.value.trim(), email: email.input.value.trim(), password: password.input.value,
         ...(packageAccess?.mode === 'RESTRICTED' && {packageAccess}),
       });
-      const text = created.staffSetup?.pending === true
-        ? 'Akun TAGTOG dibuat. Profil di aplikasi kantor masih perlu disiapkan.'
-        : 'Akun staf dibuat.';
+      const text = staffSetupMessage(created.staffSetup, 'Akun staf dibuat.');
       const companyId=directory.company?.id;
       return Number.isSafeInteger(companyId) && companyId>0 && created.loginPath==='/login?office='+companyId
         ? {text,loginPath:created.loginPath} : text;
@@ -294,8 +305,8 @@
     status.type = 'button';
     status.addEventListener('click', () => confirmStatus(user));
     open('Kelola staf', 'Simpan akses', [identity, ...access.fields, ...actions, status], async () => {
-      await request(`/api/office/staff/${user.id}/package-access`, 'PUT', access.value());
-      return 'Akses aplikasi disimpan.';
+      const saved=await request(`/api/office/staff/${user.id}/package-access`, 'PUT', access.value());
+      return staffSetupMessage(saved?.staffSetup, 'Akses aplikasi disimpan.');
     });
   }
 

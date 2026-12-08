@@ -28,6 +28,14 @@ async function fixture(t, options={}){
       const other=registration.otherMember&&options.headers.Authorization==='Bearer private-other-token';
       return data({id:other?2:1,email:other?'another@example.invalid':'test@example.invalid',fullName:'Test Member',status:state.active?'ACTIVE':'INACTIVE',platformAdmin:!other&&(state.platformAdmin??(state.admin&&state.companyId===null)),company:state.companyId===null?null:{id:state.companyId,name:'Office '+state.companyId,status:state.companyStatus},roles:state.admin&&!other?[{code:'SUPER_ADMIN',name:'Administrator'}]:[{code:'VIEWER',name:'Viewer'}],...(registration.officeStaff?{officeAdmin:state.officeAdmin===true}:{})});
     }
+    if (registration.officeStaffPmsProvisioning && route==='/api/tagtog/office/staff/3/provision') {
+      assert.equal(new URL(url).origin,'http://127.0.0.1:8182');
+      assert.equal(options.method,'POST');
+      assert.equal(options.headers.Authorization,'Bearer private-access-token');
+      assert.equal(options.body,undefined);
+      if (state.officePmsFailure) return Response.json({}, {status:state.officePmsFailure});
+      return data({subject:'3',pmsUserId:53,active:true,approved:true,roles:['USER']});
+    }
     if (registration.officeStaff && route.startsWith('/api/office/')) {
       const respondedStaff={id:3,fullName:'New Staff',email:'new.staff@example.invalid',status:'ACTIVE',
         packageAccess:{mode:'FOLLOW_PACKAGE',applications:[]},officeAdmin:false};
@@ -122,6 +130,11 @@ async function fixture(t, options={}){
       if (options.method==='PUT' || options.method==='PATCH' || options.method==='DELETE') return new Response(null,{status:204});
       if (route.startsWith('/api/office-ems/management/')) return data([{id:52,code:'OFFICE_CUSTOM_QA'}]);
       return Response.json({canManageScanner:true,checkpoints:[]});
+    }
+    if (route==='/api/tagtog/profile-readiness') {
+      assert.equal(new URL(url).origin,'http://127.0.0.1:8182');
+      assert.equal(options.headers.Authorization,'Bearer private-access-token');
+      return state.nativeProfile ? data(state.nativeProfile) : Response.json({}, {status:503});
     }
     if(route==='/api/me/applications'){
       if(state.legacyIam)return Response.json({}, {status:404});
@@ -512,6 +525,66 @@ test('office staff creation sends exactly the chosen office package access in th
   assert.equal(write.length,1);
   assert.deepEqual(JSON.parse(write[0].body),{...body,packageAccess:expected});
   assert.equal(f.state.calls.some(call=>call.route.endsWith('/package-access')),false);
+});
+
+test('office owner creation confirms the PMS User profile only after IAM saves its access',async t=>{
+  const f=await fixture(t,{companyUser:true,officeStaff:true,packageAccessPolicy:true,nativePermissionOwner:'application',
+    officeStaffPmsProvisioning:true,nativeApplicationProfiles:[{companyId:1,app:'pms'}]});
+  f.state.officeAdmin=true;
+  f.state.supportsPackageAccessOnCreate=true;
+  f.state.officeApplications=['PMS','EMS'];
+  const {cookie,session}=await f.login();
+  const path='/api/office/staff';
+  const pmsRoute='/api/tagtog/office/staff/3/provision';
+  const body={fullName:'New Staff',email:'new.staff@example.invalid',password:'local-test-staff-password'};
+  const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'};
+  const create=applications=>f.request(path,{method:'POST',headers,body:JSON.stringify({...body,packageAccess:{mode:'RESTRICTED',applications}})});
+  const selected=await create(['PMS']);
+  assert.equal(selected.status,201);
+  assert.deepEqual((await selected.json()).staffSetup,{pending:false,profiles:[{application:'PMS',state:'ready'}]});
+  const calls=f.state.calls.filter(call=>call.method==='POST'&&[path,pmsRoute].includes(call.route));
+  assert.deepEqual(calls.map(call=>call.route),[path,pmsRoute]);
+  assert.equal((await create(['EMS'])).status,201);
+  assert.equal((await create([])).status,201);
+  assert.equal(f.state.calls.filter(call=>call.route===pmsRoute).length,1);
+  const following=await f.request(path,{method:'POST',headers,body:JSON.stringify(body)});
+  assert.equal(following.status,201);
+  assert.equal((await following.json()).staffSetup.profiles[0].state,'ready');
+  assert.equal(f.state.calls.filter(call=>call.route===pmsRoute).length,2);
+});
+
+test('PMS setup failure keeps the created office member and saving their access retries without creating another account',async t=>{
+  const f=await fixture(t,{companyUser:true,officeStaff:true,packageAccessPolicy:true,nativePermissionOwner:'application',
+    officeStaffPmsProvisioning:true,nativeApplicationProfiles:[{companyId:1,app:'pms'}]});
+  f.state.officeAdmin=true;
+  f.state.supportsPackageAccessOnCreate=true;
+  f.state.officeApplications=['PMS'];
+  f.state.officePmsFailure=503;
+  const {cookie,session}=await f.login();
+  const path='/api/office/staff';
+  const policy={mode:'RESTRICTED',applications:['PMS']};
+  const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'};
+  const save=(route,method,body)=>f.request(route,{method,headers,body:JSON.stringify(body)});
+  const created=await save(path,'POST',{
+    fullName:'New Staff',email:'new.staff@example.invalid',password:'local-test-staff-password',packageAccess:policy,
+  });
+  assert.equal(created.status,201);
+  const member=await created.json();
+  assert.equal(member.id,3);
+  assert.deepEqual(member.staffSetup,{pending:true,profiles:[{application:'PMS',state:'pending'}]});
+
+  f.state.officePmsFailure=409;
+  const reviewed=await save(path+'/3/package-access','PUT',policy);
+  assert.equal(reviewed.status,200);
+  assert.deepEqual((await reviewed.json()).staffSetup,{pending:true,profiles:[{application:'PMS',state:'review'}]});
+  f.state.officePmsFailure=undefined;
+  const ready=await save(path+'/3/package-access','PUT',policy);
+  assert.equal(ready.status,200);
+  assert.deepEqual((await ready.json()).staffSetup,{pending:false,profiles:[{application:'PMS',state:'ready'}]});
+  assert.equal(f.state.calls.filter(call=>call.route===path&&call.method==='POST').length,1);
+  f.state.officeAdmin=false;
+  assert.equal((await save(path+'/3/package-access','PUT',policy)).status,403);
+  assert.equal(f.state.calls.filter(call=>call.route==='/api/tagtog/office/staff/3/provision').length,3);
 });
 
 test('staff cap is set through the IAM by a platform administrator and errors remain actionable',async t=>{
@@ -1129,7 +1202,7 @@ test('direct authorization for another registered company fails before issuing a
   q.set('redirect_uri','http://127.0.0.1:8184/api/tagtog/callback');assert.equal((await f.request('/sso/authorize?'+q,{headers:{Cookie:auth.cookie}})).status,400);
 });
 
-test('production Portal limits embedded settings to entitled PMS on the opted-in canonical origin',async t=>{
+test('production Portal checks native PMS profile and admin rights, and removes access on revocation',async t=>{
   const portalOrigin='https://portal.tagtog.id';
   const pmsFrontendUrl='https://pms.tagtog.id';
   const pmsCallbackUri=pmsFrontendUrl+'/api/tagtog/callback';
@@ -1139,7 +1212,7 @@ test('production Portal limits embedded settings to entitled PMS on the opted-in
   assert.equal((await disabled.request('/pengaturan',{headers:anonymous})).status,404);
   assert.equal((await disabled.request('/application-settings.js',{headers:anonymous})).status,404);
 
-  const f=await fixture(t,{...options,pmsSettingsEmbedEnabled:true});
+  const f=await fixture(t,{...options,pmsSettingsEmbedEnabled:true,nativeApplicationProfiles:[{companyId:1,app:'pms'}]});
   const gated=await f.request('/pengaturan',{headers:anonymous});
   assert.equal(gated.status,303);
   assert.equal(gated.headers.get('location'),'/login?returnTo=%2Fpengaturan');
@@ -1149,6 +1222,19 @@ test('production Portal limits embedded settings to entitled PMS on the opted-in
   assert.equal(login.status,200);
   const headers={...anonymous,Cookie:login.headers.get('set-cookie').split(';')[0]};
   let session=await (await f.request('/api/session',{headers})).json();
+  const subject=String(session.user.id);
+  assert.equal(session.apps[0].profileStatus,'unknown');
+  assert.equal((await f.request('/launch/pms',{headers})).status,403);
+  f.state.nativeProfile={subject,companyId:1,linked:false,ready:false,canManageSettings:false};
+  session=await (await f.request('/api/session',{headers})).json();
+  assert.equal(session.apps[0].profileStatus,'pending');
+  f.state.nativeProfile={subject,companyId:1,linked:true,ready:true,canManageSettings:false};
+  session=await (await f.request('/api/session',{headers})).json();
+  assert.equal(session.apps[0].launchUrl,portalOrigin+'/launch/pms');
+  assert.deepEqual(session.embeddedSettingsApps,[]);
+  assert.equal((await f.request('/pengaturan',{headers})).status,403);
+  f.state.nativeProfile.canManageSettings=true;
+  session=await (await f.request('/api/session',{headers})).json();
   assert.deepEqual(session.embeddedSettingsApps,['pms']);
   const page=await f.request('/pengaturan',{headers});
   assert.equal(page.status,200);
@@ -1159,6 +1245,11 @@ test('production Portal limits embedded settings to entitled PMS on the opted-in
   f.state.availableApps=[];
   session=await (await f.request('/api/session',{headers})).json();
   assert.deepEqual(session.embeddedSettingsApps,[]);
+  assert.deepEqual(session.apps,[]);
+  assert.equal((await f.request('/launch/pms',{headers})).status,403);
+  const removed=authorizeQuery('pms-local',pmsCallbackUri);
+  assert.equal((await f.request('/sso/authorize?'+removed,{headers})).status,403);
+  assert.equal(f.state.nativeProfile.linked,true);
   const denied=await f.request('/pengaturan',{headers:{...headers,Accept:'text/html,application/xhtml+xml'}});
   assert.equal(denied.status,403);
   assert.equal(denied.headers.get('location'),null);

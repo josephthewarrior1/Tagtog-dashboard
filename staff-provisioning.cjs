@@ -3,16 +3,22 @@
 const codes = ['PMS', 'CRM', 'EMS'];
 const validId = id => Number.isSafeInteger(id) && id > 0;
 const transient = error => [502, 503, 504].includes(error?.status);
+const validRole = role => role === 'USER' || role === 'ADMIN';
 
-function createStaffProvisioning({catalog, iam, ensureReady, provision, makeError,
+function createStaffProvisioning({catalog, iam, ensureReady, provision, makeError, supportsInitialRole = () => false,
+  available = instance => !instance.launchOnly,
   readEntitlement = (session, companyId, userId) => iam(session, '/api/users/' + userId + '/staff-entitlements?companyId=' + companyId),
 }) {
-  async function run(session, companyId, userId, confirmation = {}, onlyApplication) {
+  async function run(session, companyId, userId, confirmation = {}, onlyApplication, selections = {}) {
     const keys = Object.keys(confirmation);
     const confirming = keys.length > 0;
     if (!validId(companyId) || !validId(userId) || (onlyApplication !== undefined &&
         (confirming || !codes.includes(onlyApplication))) || (confirming && (keys.length !== 2 ||
-        !codes.includes(confirmation.application) || !validId(confirmation.existingUserId)))) {
+        !codes.includes(confirmation.application) || !validId(confirmation.existingUserId))) ||
+        !selections || typeof selections !== 'object' || Array.isArray(selections) ||
+        (confirming && Object.keys(selections).length > 0) ||
+        Object.entries(selections).some(([code, role]) => !codes.includes(code) || !validRole(role) ||
+          (onlyApplication !== undefined && code !== onlyApplication))) {
       throw makeError(400, 'Pilih akun aplikasi yang valid.');
     }
     const entitlement = await readEntitlement(session, companyId, userId);
@@ -24,13 +30,20 @@ function createStaffProvisioning({catalog, iam, ensureReady, provision, makeErro
     if (confirming && !entitlement.applications.includes(confirmation.application)) {
       throw makeError(403, 'Aplikasi ini tidak tersedia untuk akun tersebut.');
     }
-    const selected = confirming ? [confirmation.application]
-      : entitlement.applications.filter(code => !onlyApplication || code === onlyApplication);
+    if (Object.keys(selections).some(code => !entitlement.applications.includes(code))) {
+      throw makeError(403, 'Peran awal hanya bisa disiapkan untuk aplikasi yang diizinkan.');
+    }
+    const selected = confirming ? [confirmation.application] : entitlement.applications.filter(code =>
+      onlyApplication ? code === onlyApplication : !Object.keys(selections).length || Object.hasOwn(selections,code));
     const profiles = await Promise.all(selected.map(async application => {
       const app = application.toLowerCase();
       const instance = catalog.find(row => row.companyId === companyId && row.id === app);
-      if (!instance || instance.launchOnly) return {application, state:'unavailable'};
-      const body = confirming ? {existingUserId:confirmation.existingUserId} : {};
+      if (!instance || !available(instance)) return {application, state:'unavailable'};
+      const initialRole = selections[application];
+      const initialRoleSupported = supportsInitialRole(session, instance, initialRole);
+      if (initialRole === 'ADMIN' && !initialRoleSupported) return {application, state:'role_pending'};
+      const body = confirming ? {existingUserId:confirmation.existingUserId}
+        : initialRole && initialRoleSupported ? {initialRole} : {};
       try {
         await ensureReady(companyId, app, true);
         let result;
@@ -50,7 +63,12 @@ function createStaffProvisioning({catalog, iam, ensureReady, provision, makeErro
             (confirming && nativeId !== confirmation.existingUserId)) {
           throw makeError(502, 'Tautan aplikasi belum dikonfirmasi.');
         }
-        return {application, state: result.active && result.approved !== false ? 'ready' : 'inactive', nativeId};
+        const roles = Array.isArray(result.roles) && result.roles.every(role => typeof role === 'string') ? result.roles : [];
+        const active = result.active && result.approved !== false;
+        const roleApplied = initialRole !== 'ADMIN' ||
+          (application === 'EMS' ? roles.includes('SUPER_ADMIN') : roles.includes('ADMIN'));
+        const state = !active ? 'inactive' : roleApplied ? 'ready' : 'role_pending';
+        return {application, state, nativeId, ...(roles.length && {roles})};
       } catch (error) {
         return {application, state: [403,409].includes(error.status) ? 'conflict' : 'pending'};
       }

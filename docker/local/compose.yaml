@@ -127,9 +127,11 @@ services:
       context: ${CRM_FRONTEND_DIR:?local CRM frontend source required}
       dockerfile: ${TAGTOG_REPO_DIR}/docker/local/crm-web.Dockerfile
     environment:
+      NODE_ENV: development
       API_BASE_URL: http://127.0.0.1:19742
       TAGTOG_PORTAL_URL: http://127.0.0.1:19720
       CRM_TAGTOG_CALLBACK_URL: http://127.0.0.1:19743/api/tagtog/callback
+      CRM_TAGTOG_SETTINGS_EMBED_ORIGIN: http://127.0.0.1:19720
       TAGTOG_COMPANY_ID: ${KIM_COMPANY_ID}
       TAGTOG_DIRECTORY_COMPANY_ID: ${KIM_COMPANY_ID}
       TAGTOG_CLIENT_ID: ${CRM_CLIENT_ID}

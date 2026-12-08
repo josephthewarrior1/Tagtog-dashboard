@@ -3,10 +3,10 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {createStaffProvisioning}=require('../staff-provisioning.cjs');
 const session={};
-function fixture(apps,adapter) {
+function fixture(apps,adapter,supportsInitialRole) {
   const calls=[];
   const catalog=['PMS','EMS','CRM'].map(application=>({companyId:7,id:application.toLowerCase()}));
-  const manager=createStaffProvisioning({catalog,iam:async(actor,path)=>{
+  const manager=createStaffProvisioning({catalog,supportsInitialRole,iam:async(actor,path)=>{
     assert.equal(actor,session);
     assert.equal(path,'/api/users/11/staff-entitlements?companyId=7');
     return {subject:'11',companyId:7,applications:apps};
@@ -14,7 +14,7 @@ function fixture(apps,adapter) {
     assert.equal(actor,session); assert.equal(id,11);
     calls.push({app:instance.id,body});return adapter(instance.id,body);
   },makeError:(status,message)=>Object.assign(new Error(message),{status})});
-  return {calls,run:(body,application)=>manager.run(session,7,11,body,application)};
+  return {calls,run:(body,application,roles)=>manager.run(session,7,11,body,application,roles)};
 }
 test('only effective applications get a profile',async()=>{
   const {run,calls}=fixture(['EMS'],()=>({subject:'11',emsUserId:21,active:true}));
@@ -49,4 +49,16 @@ test('confirmation may only bind the selected account, and response must be for 
   await assert.rejects(run({application:'CRM',existingUserId:13,role:'ADMIN'}),{status:400});
   const wrong=fixture(['EMS'],()=>({subject:'12',state:'review',candidateId:4}));
   assert.equal((await wrong.run({})).profiles[0].state,'pending');
+});
+
+test('initial roles are forwarded only for chosen entitled apps and never replace an existing role',async()=>{
+  const {run,calls}=fixture(['PMS','CRM'],app=>({
+    subject:'11', [app+'UserId']:23, active:true, approved:true, roles:['USER'],
+  }),()=>true);
+  const {profiles}=await run({},undefined,{PMS:'ADMIN'});
+  assert.deepEqual(calls,[{app:'pms',body:{initialRole:'ADMIN'}}]);
+  assert.deepEqual(profiles,[{application:'PMS',state:'role_pending',nativeId:23,roles:['USER']}]);
+  await assert.rejects(run({},undefined,{EMS:'USER'}),{status:403});
+  await assert.rejects(run({},undefined,{PMS:'OWNER'}),{status:400});
+  assert.equal(calls.length,1);
 });

@@ -8,21 +8,23 @@ const { composeSettingsPage, embeddedSettingsEnabled, settingsApplications } = r
 
 const config = { localAppSettings: true, portalOrigin: 'http://127.0.0.1:19720' };
 const entitlement = (id, port) => ({ id, frontendUrl: 'http://127.0.0.1:' + port });
+const pmsRights = { pmsAdmin: true };
 
 test('only entitled PMS on the configured local workspace has a settings panel', () => {
   const pms = entitlement('pms', 19747);
   const crm = entitlement('crm', 19743);
   const ems = entitlement('ems', 19749);
-  assert.deepEqual(settingsApplications(config, [ems, crm, pms]).map(app => app.key), ['pms']);
+  assert.deepEqual(settingsApplications(config, [ems, crm, pms], pmsRights).map(app => app.key), ['pms']);
+  assert.deepEqual(settingsApplications(config, [pms]), []);
   assert.deepEqual(settingsApplications(config, [ems, crm]), []);
-  assert.deepEqual(settingsApplications(config, [entitlement('pms', 19744)]), []);
+  assert.deepEqual(settingsApplications(config, [entitlement('pms', 19744)], pmsRights), []);
   assert.deepEqual(settingsApplications({ ...config, portalOrigin: 'https://portal.tagtog.id' }, [pms]), []);
   assert.deepEqual(settingsApplications({ ...config, localAppSettings: false }, [pms]), []);
 });
 
 test('PMS settings use the portal shell with a lazy same-workspace frame and accessible tab', () => {
   const template = readFileSync(path.join(__dirname, '../index.html'), 'utf8');
-  const page = composeSettingsPage(template, settingsApplications(config, [entitlement('pms', 19747)]));
+  const page = composeSettingsPage(template, settingsApplications(config, [entitlement('pms', 19747)], pmsRights));
   assert.match(page, /data-workspace-view="settings"/);
   assert.match(page, /id="sidebar"/);
   assert.match(page, /role="tab"[^>]+aria-selected="true"[^>]+>PMS<\/button>/);
@@ -41,7 +43,7 @@ test('live PMS settings require explicit enablement, the canonical workspace, an
   assert.deepEqual(settingsApplications(live, [entitlement('pms', 19747)]), []);
   assert.deepEqual(settingsApplications(live, [{ ...livePms, frontendUrl: 'https://pms-staging.tagtog.id' }]), []);
   assert.deepEqual(settingsApplications(live, [{ ...livePms, id: 'ems' }]), []);
-  const offered = settingsApplications(live, [livePms, { id: 'crm', frontendUrl: 'https://crm-staging.tagtog.id' }]);
+  const offered = settingsApplications(live, [livePms, { id: 'crm', frontendUrl: 'https://crm-staging.tagtog.id' }], pmsRights);
   assert.deepEqual(offered.map(app => app.key), ['pms']);
   const template = readFileSync(path.join(__dirname, '../index.html'), 'utf8');
   const page = composeSettingsPage(template, offered);
@@ -52,8 +54,29 @@ test('the live EMS tab requires the clone origin, explicit enablement and native
   const live = { portalOrigin: 'https://portal.tagtog.id', emsSettingsEmbedEnabled: true, pmsSettingsEmbedEnabled: true };
   const ems = { id: 'ems', frontendUrl: 'https://ems-staging.tagtog.id' };
   const pms = { id: 'pms', frontendUrl: 'https://pms.tagtog.id' };
-  assert.deepEqual(settingsApplications(live, [ems, pms], { emsAdmin: true }).map(app => app.key), ['pms', 'ems']);
+  assert.deepEqual(settingsApplications(live, [ems, pms], { ...pmsRights, emsAdmin: true }).map(app => app.key), ['pms', 'ems']);
   assert.deepEqual(settingsApplications(live, [ems]), []);
   assert.deepEqual(settingsApplications(live, [{ ...ems, frontendUrl: 'https://admin.ems.kimcommunication.com' }], { emsAdmin: true }), []);
   assert.deepEqual(settingsApplications({ ...live, emsSettingsEmbedEnabled: false }, [ems], { emsAdmin: true }), []);
+});
+
+test('CRM settings require explicit embed configuration and current native admin access', () => {
+  const local = { ...config, crmSettingsEmbedEnabled: true };
+  const crm = entitlement('crm', 19743);
+  assert.deepEqual(settingsApplications(local, [crm]), []);
+  assert.deepEqual(settingsApplications(config, [crm], { crmAdmin: true }), []);
+  const offered = settingsApplications(local, [crm], { crmAdmin: true });
+  assert.deepEqual(offered.map(app => app.key), ['crm']);
+  const template = readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+  assert.match(composeSettingsPage(template, offered), /19743\/api\/tagtog\/start\?returnTo=%2Ftagtog%2Fsettings/);
+});
+
+test('isolated onboarding settings use only their own trusted PMS and EMS origins', () => {
+  const onboarding = { portalOrigin: 'http://127.0.0.1:19820', localAppSettings: true, emsSettingsEmbedEnabled: true };
+  const rights = { pmsAdmin: true, emsAdmin: true };
+  const apps = [entitlement('pms', 19847), entitlement('ems', 19849)];
+  assert.deepEqual(settingsApplications(onboarding, apps, rights).map(app => app.key), ['pms', 'ems']);
+  assert.deepEqual(settingsApplications(onboarding, [entitlement('pms', 19747)], rights), []);
+  assert.deepEqual(settingsApplications(onboarding, apps, { pmsAdmin: true }).map(app => app.key), ['pms']);
+  assert.deepEqual(settingsApplications({ ...onboarding, localAppSettings: false }, apps, rights), []);
 });
