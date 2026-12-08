@@ -7,6 +7,9 @@ function nativeProfileBackends(catalog, entries = [], reserved = []) {
   for (const entry of entries) {
     const instance = catalog.find(app => app.companyId === entry?.companyId && app.id === entry?.app);
     if (!instance || backends.has(instance)) throw new Error('Invalid native application profile instance');
+    if (entry.provisioningOnly !== undefined && typeof entry.provisioningOnly !== 'boolean') {
+      throw new Error('Invalid native application profile mode');
+    }
     const url = new URL(entry.baseUrl ?? instance.baseUrl);
     if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) ||
       url.pathname !== '/' || url.username || url.password || url.search || url.hash ||
@@ -14,7 +17,7 @@ function nativeProfileBackends(catalog, entries = [], reserved = []) {
       throw new Error('Native application profiles require a private backend origin');
     }
     used.add(url.origin);
-    backends.set(instance, url.origin);
+    backends.set(instance, { baseUrl: url.origin, provisioningOnly: entry.provisioningOnly === true });
   }
   return backends;
 }

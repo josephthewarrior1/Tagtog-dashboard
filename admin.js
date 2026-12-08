@@ -2141,6 +2141,7 @@
       element('fieldset', {}, element('legend', {}, 'Aplikasi yang dapat dibuka'),
         element('div', { class: 'checkbox-list' }, choices.map(choice => choice.view)),
         element('p', { class: 'form-hint' }, 'Hilangkan centang untuk mencabut akses aplikasi. Profil dan data aplikasi tetap tersimpan.')),
+      configured.length ? element('p', { class: 'form-hint' }, 'Simpan akses untuk menyiapkan profil aplikasi yang dipilih.') : null,
       onSaved ? null : element('p', { class: 'form-hint' }, centralPermissions() ? 'Atur izin kerja dari menu Role & izin aplikasi pada akun pengguna.' : 'Atur izin kerja di aplikasi masing-masing.'),
       roles.view,
       actions);
@@ -2460,7 +2461,8 @@
             pending: 'Akun belum dikonfirmasi oleh ' + code + '.',
             review: 'Konfirmasi akun ' + code + ' yang ditemukan untuk ' + current.email + '.',
           }[profile?.state] || (app === 'ems' ? 'EMS menggunakan akun TAGTOG staf ini.' : '');
-          if ((packageAccessPolicy() || pmsOnboarding || configuredSetup.includes(code)) &&
+          const preparedOnSave = configuredSetup.includes(code);
+          if ((packageAccessPolicy() || pmsOnboarding || preparedOnSave) && (!preparedOnSave || profile) &&
               !['ready','role_pending'].includes(profile?.state)) {
             actions.append(profile?.state === 'review'
               ? button('Konfirmasi akun ' + code, event => prepare(event.currentTarget, profile.candidateId), 'text-button')

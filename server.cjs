@@ -344,7 +344,7 @@ function createPortalServer(options={}) {
     readEntitlement:(session,companyId,userId)=>isTagtogAdmin(session.user)
       ? iam(session,'/api/tagtog-admin/companies/'+companyId+'/ems-staff/'+userId)
       : iam(session,'/api/users/'+userId+'/staff-entitlements?companyId='+companyId),
-    provision:(session, instance, subject, body)=>upstream(nativeProfiles.get(instance) ?? instance.baseUrl, '/api/tagtog/admin/links/'+subject+'/provision',
+    provision:(session, instance, subject, body)=>upstream(nativeProfiles.get(instance)?.baseUrl ?? instance.baseUrl, '/api/tagtog/admin/links/'+subject+'/provision',
       {method:'POST',token:session.accessToken,body,timeoutMs:15000}),
     makeError:(status,message)=>new HttpError(status,message)
   }) : null;
@@ -702,11 +702,11 @@ function createPortalServer(options={}) {
   }
   async function readNativeProfile(session,app) {
     const backend=nativeProfiles.get(app);
-    if (!backend || app.id==='ems') return undefined;
+    if (!backend || backend.provisioningOnly || app.id==='ems') return undefined;
     if (session.issuer!==routing.modern || activeCompany(session.user)!==app.companyId) return null;
     const subject=session.user.id;
     try {
-      const result=await upstream(backend,'/api/tagtog/profile-readiness',{token:session.accessToken,timeoutMs:3500});
+      const result=await upstream(backend.baseUrl,'/api/tagtog/profile-readiness',{token:session.accessToken,timeoutMs:3500});
       if (sessions.get(session.id)!==session || session.signingOut || activeCompany(session.user)!==app.companyId ||
           session.user.id!==subject) return null;
       return verifiedProfile(result,subject,app.companyId);
@@ -716,7 +716,7 @@ function createPortalServer(options={}) {
     }
   }
   async function readNativeProfiles(session,available) {
-    const entries=await Promise.all(available.filter(app=>app.id!=='ems'&&nativeProfiles.has(app)).map(async app=>
+    const entries=await Promise.all(available.filter(app=>app.id!=='ems'&&nativeProfiles.get(app)?.provisioningOnly===false).map(async app=>
       [app,await readNativeProfile(session,app)]));
     return new Map(entries);
   }
@@ -911,7 +911,7 @@ function createPortalServer(options={}) {
         member.status!=='ACTIVE' || member.officeAdmin!==false || member.id===session.user.id) return;
     const officeApps=config.applicationCatalog.filter(app=>app.companyId===companyId);
     const pms=officeApps.find(app=>app.id==='pms');
-    const backend=nativeProfiles.get(pms);
+    const backend=nativeProfiles.get(pms)?.baseUrl;
     if (!backend) return;
     const policy=member.packageAccess;
     if (!policy || !['FOLLOW_PACKAGE','RESTRICTED'].includes(policy.mode) || !Array.isArray(policy.applications)) return;

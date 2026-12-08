@@ -136,6 +136,16 @@ async function fixture(t, options={}){
       assert.equal(options.headers.Authorization,'Bearer private-access-token');
       return state.nativeProfile ? data(state.nativeProfile) : Response.json({}, {status:503});
     }
+    if (registration.crmProvisioning && route==='/api/users/42/staff-entitlements') {
+      return data({subject:'42',companyId:1,applications:['CRM']});
+    }
+    if (registration.crmProvisioning && route==='/api/tagtog/admin/links/42/provision') {
+      assert.equal(new URL(url).origin,'http://127.0.0.1:8191');
+      assert.equal(options.method,'POST');
+      assert.equal(options.headers.Authorization,'Bearer private-access-token');
+      assert.deepEqual(JSON.parse(options.body),{initialRole:'USER'});
+      return data({subject:'42',crmUserId:72,active:true,roles:['USER']});
+    }
     if(route==='/api/me/applications'){
       if(state.legacyIam)return Response.json({}, {status:404});
       if(state.availableApps)return data(state.availableApps);
@@ -1022,6 +1032,29 @@ test('CRM launches only with an active IAM grant and enabled client',async t=>{
   f.state.crmGrant=false;
   const view=await(await f.request('/api/session',{headers:{Cookie:auth.cookie}})).json();
   assert(!view.apps.some(app=>app.id==='crm'));
+});
+
+test('a provisioning-only CRM backend prepares a User without changing the CRM launch',async t=>{
+  const crmFrontendUrl='http://127.0.0.1:8188';
+  const f=await fixture(t,{crmEnabled:true,crmBaseUrl:crmFrontendUrl,crmFrontendUrl,cloneLaunchOnly:true,
+    crmProvisioning:true,nativeApplicationProfiles:[{companyId:1,app:'crm',baseUrl:'http://127.0.0.1:8191',provisioningOnly:true}]});
+  const admin=await f.login();
+  assert.deepEqual(admin.session.staffProfileSetup,[{companyId:1,application:'CRM'}]);
+  const prepare=await f.request('/api/admin/companies/1/users/42/staff-profiles',{
+    method:'POST',headers:{Cookie:admin.cookie,Origin:origin,'X-CSRF-Token':admin.session.csrfToken,'Content-Type':'application/json'},
+    body:JSON.stringify({application:'CRM',initialRole:'USER'})
+  });
+  assert.equal(prepare.status,200);
+  assert.deepEqual(await prepare.json(),{profiles:[{application:'CRM',state:'ready',nativeId:72,roles:['USER']}]});
+  f.state.admin=false;
+  f.state.companyId=1;
+  f.state.crmGrant=true;
+  const user=await f.login('member@example.invalid');
+  assert.equal(user.session.apps.find(app=>app.id==='crm').launchUrl,origin+'/launch/crm');
+  const launch=await f.request('/launch/crm',{headers:{Cookie:user.cookie}});
+  assert.equal(launch.status,303);
+  assert.equal(launch.headers.get('location'),crmFrontendUrl+'/api/tagtog/start');
+  assert.equal(f.state.calls.some(call=>call.route==='/api/tagtog/profile-readiness'),false);
 });
 
 test('CRM callback registration is exact and cannot use the PMS callback',async t=>{
