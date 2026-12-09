@@ -28,13 +28,21 @@ async function fixture(t, options={}){
       const other=registration.otherMember&&options.headers.Authorization==='Bearer private-other-token';
       return data({id:other?2:1,email:other?'another@example.invalid':'test@example.invalid',fullName:'Test Member',status:state.active?'ACTIVE':'INACTIVE',platformAdmin:!other&&(state.platformAdmin??(state.admin&&state.companyId===null)),company:state.companyId===null?null:{id:state.companyId,name:'Office '+state.companyId,status:state.companyStatus},roles:state.admin&&!other?[{code:'SUPER_ADMIN',name:'Administrator'}]:[{code:'VIEWER',name:'Viewer'}],...(registration.officeStaff?{officeAdmin:state.officeAdmin===true}:{})});
     }
-    if (registration.officeStaffPmsProvisioning && route==='/api/tagtog/office/staff/3/provision') {
-      assert.equal(new URL(url).origin,'http://127.0.0.1:8182');
+    if (registration.officeStaffPmsProvisioning && route==='/api/tagtog/office/staff/3/provision' &&
+        new URL(url).origin==='http://127.0.0.1:8182') {
       assert.equal(options.method,'POST');
       assert.equal(options.headers.Authorization,'Bearer private-access-token');
       assert.equal(options.body,undefined);
       if (state.officePmsFailure) return Response.json({}, {status:state.officePmsFailure});
       return data({subject:'3',pmsUserId:53,active:true,approved:true,roles:['USER']});
+    }
+    if (registration.officeStaffCrmProvisioning && route==='/api/tagtog/office/staff/3/provision') {
+      assert.equal(new URL(url).origin,'http://127.0.0.1:8191');
+      assert.equal(options.method,'POST');
+      assert.equal(options.headers.Authorization,'Bearer private-access-token');
+      assert.equal(options.body,undefined);
+      if (state.officeCrmFailure) return Response.json({}, {status:state.officeCrmFailure});
+      return data(state.officeCrmProfile??{subject:'3',crmUserId:73,active:true,roles:['MANAGER']});
     }
     if (registration.officeStaff && route.startsWith('/api/office/')) {
       const respondedStaff={id:3,fullName:'New Staff',email:'new.staff@example.invalid',status:'ACTIVE',
@@ -143,8 +151,13 @@ async function fixture(t, options={}){
       assert.equal(new URL(url).origin,'http://127.0.0.1:8191');
       assert.equal(options.method,'POST');
       assert.equal(options.headers.Authorization,'Bearer private-access-token');
-      assert.deepEqual(JSON.parse(options.body),{initialRole:'USER'});
-      return data({subject:'42',crmUserId:72,active:true,roles:['USER']});
+      assert.deepEqual(JSON.parse(options.body),{initialRole:state.crmExpectedInitialRole??'USER'});
+      return data({subject:'42',crmUserId:72,active:true,roles:state.crmNativeRoles??['USER']});
+    }
+    if (registration.crmProvisioning && route==='/api/users/42/package-access' && options.method==='PUT') {
+      const {expectedVersion,expectedCompanyId,mode,applications}=JSON.parse(options.body);
+      assert.equal(expectedCompanyId,1);
+      return data({id:42,company:{id:1,status:'ACTIVE'},packageAccess:{mode,applications,version:expectedVersion+1}});
     }
     if(route==='/api/me/applications'){
       if(state.legacyIam)return Response.json({}, {status:404});
@@ -595,6 +608,112 @@ test('PMS setup failure keeps the created office member and saving their access 
   f.state.officeAdmin=false;
   assert.equal((await save(path+'/3/package-access','PUT',policy)).status,403);
   assert.equal(f.state.calls.filter(call=>call.route==='/api/tagtog/office/staff/3/provision').length,3);
+});
+
+test('office creation prepares only the chosen CRM and PMS profiles after IAM saves the member',async t=>{
+  const f=await fixture(t,{companyUser:true,officeStaff:true,packageAccessPolicy:true,nativePermissionOwner:'application',
+    crmEnabled:true,emsEnabled:true,officeStaffCrmProvisioning:true,officeStaffPmsProvisioning:true,nativeApplicationProfiles:[
+      {companyId:1,app:'pms'},{companyId:1,app:'crm',baseUrl:'http://127.0.0.1:8191'},
+    ]});
+  f.state.officeAdmin=true;
+  f.state.supportsPackageAccessOnCreate=true;
+  f.state.officeApplications=['CRM','PMS','EMS'];
+  const {cookie,session}=await f.login();
+  const path='/api/office/staff';
+  const profileRoute='/api/tagtog/office/staff/3/provision';
+  const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'};
+  const staff={fullName:'New Staff',email:'new.staff@example.invalid',password:'local-test-staff-password'};
+  const create=packageAccess=>f.request(path,{method:'POST',headers,body:JSON.stringify({...staff,packageAccess})});
+  const provisioned=()=>f.state.calls.filter(call=>call.route===profileRoute).map(call=>call.origin);
+
+  const chosen=await create({mode:'RESTRICTED',applications:['CRM','PMS']});
+  assert.equal(chosen.status,201);
+  assert.deepEqual((await chosen.json()).staffSetup,{pending:false,profiles:[
+    {application:'PMS',state:'ready'},{application:'CRM',state:'ready'},
+  ]});
+  assert.deepEqual(provisioned().sort(),['http://127.0.0.1:8182','http://127.0.0.1:8191']);
+  assert.ok(f.state.calls.findIndex(call=>call.method==='POST'&&call.route===path) <
+    f.state.calls.findIndex(call=>call.route===profileRoute));
+
+  const unselected=await create({mode:'RESTRICTED',applications:[]});
+  assert.equal(unselected.status,201);
+  assert.equal(provisioned().length,2);
+
+  f.state.officeApplications=['CRM','EMS'];
+  const following=await create(undefined);
+  assert.equal(following.status,201);
+  assert.deepEqual((await following.json()).staffSetup,{pending:true,profiles:[{application:'CRM',state:'ready'}]});
+  assert.deepEqual(provisioned().slice(2),['http://127.0.0.1:8191']);
+});
+
+test('office CRM review, retry and revoke affect the same IAM account and disclose no candidate IDs',async t=>{
+  const f=await fixture(t,{companyUser:true,officeStaff:true,packageAccessPolicy:true,nativePermissionOwner:'application',
+    crmEnabled:true,officeStaffCrmProvisioning:true,nativeApplicationProfiles:[
+      {companyId:1,app:'crm',baseUrl:'http://127.0.0.1:8191'},
+    ]});
+  f.state.officeAdmin=true;
+  f.state.supportsPackageAccessOnCreate=true;
+  f.state.officeApplications=['CRM'];
+  const {cookie,session}=await f.login();
+  const path='/api/office/staff';
+  const profileRoute='/api/tagtog/office/staff/3/provision';
+  const policy={mode:'RESTRICTED',applications:['CRM']};
+  const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'};
+  const save=(route,method,body)=>f.request(route,{method,headers,body:JSON.stringify(body)});
+  const edit=(access=policy)=>save(path+'/3/package-access','PUT',access);
+  const expected=(state,pending=true)=>({pending,profiles:[{application:'CRM',state}]});
+
+  f.state.officeCrmProfile={subject:'3',state:'review',candidateId:137};
+  const created=await save(path,'POST',{
+    fullName:'New Staff',email:'new.staff@example.invalid',password:'local-test-staff-password',packageAccess:policy,
+  });
+  assert.equal(created.status,201);
+  assert.deepEqual((await created.json()).staffSetup,expected('review'));
+  f.state.officeCrmFailure=409;
+  assert.deepEqual((await (await edit()).json()).staffSetup,expected('review'));
+  f.state.officeCrmFailure=503;
+  assert.deepEqual((await (await edit()).json()).staffSetup,expected('pending'));
+  f.state.officeCrmFailure=undefined;
+  f.state.officeCrmProfile={subject:'9',crmUserId:73,active:true,roles:['USER']};
+  assert.deepEqual((await (await edit()).json()).staffSetup,expected('pending'));
+  f.state.officeCrmProfile={subject:'3',crmUserId:73,active:false,roles:['MANAGER']};
+  assert.deepEqual((await (await edit()).json()).staffSetup,expected('inactive'));
+  f.state.officeCrmProfile.active=true;
+  const ready=await edit();
+  assert.equal(ready.status,200);
+  const member=await ready.json();
+  assert.equal(member.id,3);
+  assert.deepEqual(member.staffSetup,expected('ready',false));
+
+  for (const roles of [['USER'],['ADMIN']]) {
+    f.state.officeCrmProfile.roles=roles;
+    assert.deepEqual((await (await edit()).json()).staffSetup,expected('role_pending'));
+  }
+
+  const revoked=await edit({mode:'RESTRICTED',applications:[]});
+  assert.equal(revoked.status,200);
+  assert.equal((await revoked.json()).staffSetup,undefined);
+  f.state.officeAdmin=false;
+  assert.equal((await edit()).status,403);
+  assert.equal(f.state.calls.filter(call=>call.route===path&&call.method==='POST').length,1);
+  assert.equal(f.state.calls.filter(call=>call.route===profileRoute).length,8);
+});
+
+test('office staff CRM provisioning requires an explicit native backend for this company',async t=>{
+  const f=await fixture(t,{companyUser:true,officeStaff:true,packageAccessPolicy:true,nativePermissionOwner:'application',
+    crmEnabled:true,officeStaffCrmProvisioning:true});
+  f.state.officeAdmin=true;
+  f.state.supportsPackageAccessOnCreate=true;
+  f.state.officeApplications=['CRM'];
+  const {cookie,session}=await f.login();
+  const response=await f.request('/api/office/staff',{
+    method:'POST',headers:{Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'},
+    body:JSON.stringify({fullName:'New Staff',email:'new.staff@example.invalid',password:'local-test-staff-password',
+      packageAccess:{mode:'RESTRICTED',applications:['CRM']}}),
+  });
+  assert.equal(response.status,201);
+  assert.deepEqual((await response.json()).staffSetup,{pending:true,profiles:[]});
+  assert.equal(f.state.calls.some(call=>call.route==='/api/tagtog/office/staff/3/provision'),false);
 });
 
 test('staff cap is set through the IAM by a platform administrator and errors remain actionable',async t=>{
@@ -1055,6 +1174,28 @@ test('a provisioning-only CRM backend prepares a User without changing the CRM l
   assert.equal(launch.status,303);
   assert.equal(launch.headers.get('location'),crmFrontendUrl+'/api/tagtog/start');
   assert.equal(f.state.calls.some(call=>call.route==='/api/tagtog/profile-readiness'),false);
+});
+
+test('platform access save accepts PIC only for CRM and preserves an existing CRM role',async t=>{
+  const f=await fixture(t,{crmEnabled:true,crmProvisioning:true,packageAccessPolicy:true,
+    nativeApplicationProfiles:[{companyId:1,app:'crm',baseUrl:'http://127.0.0.1:8191'}]});
+  const {cookie,session}=await f.login();
+  const path='/api/admin/users/42/package-access';
+  const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'};
+  const save=(applications,initialRoles)=>f.request(path,{method:'PUT',headers,
+    body:JSON.stringify({mode:'RESTRICTED',applications,initialRoles,expectedVersion:1,expectedCompanyId:1})});
+  f.state.crmExpectedInitialRole='MANAGER';
+  f.state.crmNativeRoles=['USER'];
+  const mismatch=await save(['CRM'],{CRM:'MANAGER'});
+  assert.equal(mismatch.status,200);
+  assert.deepEqual((await mismatch.json()).staffSetup,{profiles:[{application:'CRM',state:'role_pending',nativeId:72,roles:['USER']}]});
+  f.state.crmNativeRoles=['MANAGER'];
+  const exact=await save(['CRM'],{CRM:'MANAGER'});
+  assert.equal(exact.status,200);
+  assert.deepEqual((await exact.json()).staffSetup,{profiles:[{application:'CRM',state:'ready',nativeId:72,roles:['MANAGER']}]});
+  const writes=f.state.calls.filter(call=>call.route==='/api/users/42/package-access').length;
+  for (const app of ['PMS','EMS']) assert.equal((await save([app],{[app]:'MANAGER'})).status,400);
+  assert.equal(f.state.calls.filter(call=>call.route==='/api/users/42/package-access').length,writes);
 });
 
 test('CRM callback registration is exact and cannot use the PMS callback',async t=>{

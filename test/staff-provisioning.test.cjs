@@ -62,3 +62,36 @@ test('initial roles are forwarded only for chosen entitled apps and never replac
   await assert.rejects(run({},undefined,{PMS:'OWNER'}),{status:400});
   assert.equal(calls.length,1);
 });
+
+test('CRM PIC uses the MANAGER code and reports the exact existing native role',async()=>{
+  let existingRoles = ['MANAGER'];
+  const {run,calls} = fixture(['CRM','PMS','EMS'], () => ({
+    subject:'11', crmUserId:23, active:true, roles:existingRoles,
+  }), () => true);
+  for (const [roles,state] of [
+    [['MANAGER'],'ready'],
+    [['USER'],'role_pending'],
+    [['ADMIN'],'role_pending'],
+    [['ADMIN','MANAGER'],'role_pending'],
+  ]) {
+    existingRoles = roles;
+    assert.deepEqual((await run({},undefined,{CRM:'MANAGER'})).profiles,
+      [{application:'CRM',state,nativeId:23,roles}]);
+  }
+  assert.deepEqual(calls, Array.from({length:4}, () => ({app:'crm',body:{initialRole:'MANAGER'}})));
+  for (const app of ['PMS','EMS']) {
+    await assert.rejects(run({},undefined,{[app]:'MANAGER'}),{status:400});
+  }
+  assert.equal(calls.length,4);
+
+  existingRoles = ['USER'];
+  assert.deepEqual((await run({},undefined,{CRM:'USER'})).profiles,
+    [{application:'CRM',state:'ready',nativeId:23,roles:['USER']}]);
+  assert.deepEqual(calls.at(-1),{app:'crm',body:{initialRole:'USER'}});
+});
+
+test('an older CRM provisioning route never creates a Viewer when PIC was requested',async()=>{
+  const {run,calls} = fixture(['CRM'], () => assert.fail('Unsupported role must not provision the default'));
+  assert.deepEqual(await run({},'CRM',{CRM:'MANAGER'}),{profiles:[{application:'CRM',state:'role_pending'}]});
+  assert.deepEqual(calls,[]);
+});

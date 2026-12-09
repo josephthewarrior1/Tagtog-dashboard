@@ -235,15 +235,23 @@
   }
 
   function staffSetupMessage(setup, saved) {
-    const pms = setup?.profiles?.find(profile => profile.application === 'PMS');
-    if (pms?.state === 'ready') {
-      return saved + ' Staf sudah bisa masuk ke PMS.' +
-        (setup.pending ? ' Profil aplikasi lain masih perlu disiapkan.' : '');
+    const profiles = setup?.profiles ?? [];
+    const messages = [saved];
+    for (const {application, state} of profiles) {
+      if (state === 'ready') messages.push(`Staf sudah bisa masuk ke ${application}.`);
+      if (state === 'review') messages.push(`Profil lama di ${application} perlu diperiksa oleh Admin TAGTOG.`);
+      if (state === 'role_pending' && application === 'CRM') messages.push('Staf bisa masuk ke CRM dengan perannya saat ini. Peran PIC CRM bisa diatur oleh Admin CRM.');
+      if (state === 'inactive') messages.push(`Profil ${application} belum aktif.`);
+      if (state === 'pending') messages.push(`Profil ${application} belum siap.`);
     }
-    if (pms?.state === 'review') return saved + ' Profil lama di PMS perlu diperiksa oleh Admin TAGTOG.';
-    if (pms?.state === 'inactive') return saved + ' Profil PMS belum aktif.';
-    if (pms?.state === 'pending') return saved + ' Profil PMS belum siap. Buka Kelola dan simpan akses lagi untuk mencoba ulang.';
-    return saved + (setup?.pending ? ' Profil di aplikasi kantor masih perlu disiapkan.' : '');
+    if (setup?.pending && profiles.every(profile => profile.state === 'ready')) {
+      messages.push(profiles.length ? 'Profil aplikasi lain masih perlu disiapkan.' :
+        'Profil di aplikasi kantor masih perlu disiapkan.');
+    }
+    if (profiles.some(profile => profile.state === 'pending')) {
+      messages.push('Buka Kelola dan simpan akses lagi untuk mencoba ulang.');
+    }
+    return messages.join(' ');
   }
 
   function create() {

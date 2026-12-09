@@ -3,7 +3,9 @@
 const codes = ['PMS', 'CRM', 'EMS'];
 const validId = id => Number.isSafeInteger(id) && id > 0;
 const transient = error => [502, 503, 504].includes(error?.status);
-const validRole = role => role === 'USER' || role === 'ADMIN';
+const validInitialRole = (application, role) => codes.includes(application) &&
+  (role === 'USER' || role === 'ADMIN' || (application === 'CRM' && role === 'MANAGER'));
+const crmRoleMatches = (roles, requested) => ['ADMIN', 'MANAGER', 'USER'].find(role => roles.includes(role)) === requested;
 
 function createStaffProvisioning({catalog, iam, ensureReady, provision, makeError, supportsInitialRole = () => false,
   available = instance => !instance.launchOnly,
@@ -17,7 +19,7 @@ function createStaffProvisioning({catalog, iam, ensureReady, provision, makeErro
         !codes.includes(confirmation.application) || !validId(confirmation.existingUserId))) ||
         !selections || typeof selections !== 'object' || Array.isArray(selections) ||
         (confirming && Object.keys(selections).length > 0) ||
-        Object.entries(selections).some(([code, role]) => !codes.includes(code) || !validRole(role) ||
+        Object.entries(selections).some(([code, role]) => !validInitialRole(code, role) ||
           (onlyApplication !== undefined && code !== onlyApplication))) {
       throw makeError(400, 'Pilih akun aplikasi yang valid.');
     }
@@ -41,7 +43,7 @@ function createStaffProvisioning({catalog, iam, ensureReady, provision, makeErro
       if (!instance || !available(instance)) return {application, state:'unavailable'};
       const initialRole = selections[application];
       const initialRoleSupported = supportsInitialRole(session, instance, initialRole);
-      if (initialRole === 'ADMIN' && !initialRoleSupported) return {application, state:'role_pending'};
+      if ((initialRole === 'ADMIN' || initialRole === 'MANAGER') && !initialRoleSupported) return {application, state:'role_pending'};
       const body = confirming ? {existingUserId:confirmation.existingUserId}
         : initialRole && initialRoleSupported ? {initialRole} : {};
       try {
@@ -65,8 +67,9 @@ function createStaffProvisioning({catalog, iam, ensureReady, provision, makeErro
         }
         const roles = Array.isArray(result.roles) && result.roles.every(role => typeof role === 'string') ? result.roles : [];
         const active = result.active && result.approved !== false;
-        const roleApplied = initialRole !== 'ADMIN' ||
-          (application === 'EMS' ? roles.includes('SUPER_ADMIN') : roles.includes('ADMIN'));
+        const roleApplied = application === 'CRM' && initialRole && (initialRoleSupported || roles.length)
+          ? crmRoleMatches(roles, initialRole)
+          : initialRole !== 'ADMIN' || (application === 'EMS' ? roles.includes('SUPER_ADMIN') : roles.includes('ADMIN'));
         const state = !active ? 'inactive' : roleApplied ? 'ready' : 'role_pending';
         return {application, state, nativeId, ...(roles.length && {roles})};
       } catch (error) {
@@ -77,4 +80,4 @@ function createStaffProvisioning({catalog, iam, ensureReady, provision, makeErro
   }
   return {run};
 }
-module.exports = {createStaffProvisioning};
+module.exports = {createStaffProvisioning, validInitialRole, crmRoleMatches};

@@ -20,7 +20,7 @@ const {composeDirectoryPage,createDirectoryBridge,isDirectoryPage,isDirectoryAct
 const {composeSettingsPage,embeddedSettingsEnabled,settingsApplications}=require('./embedded-settings.cjs');
 const {nativeProfileBackends,verifiedProfile}=require('./native-app-profiles.cjs');
 const {createPmsStaffOnboarding,needsLink}=require('./pms-staff-onboarding.cjs');
-const {createStaffProvisioning}=require('./staff-provisioning.cjs');
+const {createStaffProvisioning,validInitialRole,crmRoleMatches}=require('./staff-provisioning.cjs');
 const {readEnrollment,enrollOfficeEmsUser}=require('./office-ems-enrollment.cjs');
 const {activeEms,createPackageEmsSetup}=require('./package-ems-setup.cjs');
 const {createAccountActivation,validateActivationConfig}=require('./account-activation.cjs');
@@ -269,6 +269,7 @@ function createPortalServer(options={}) {
   if(config.packageAccessPolicy!==undefined&&typeof config.packageAccessPolicy!=='boolean')throw new Error('Invalid package access policy configuration');
   if(config.officeOwnerOnCreate!==undefined&&typeof config.officeOwnerOnCreate!=='boolean')throw new Error('Invalid first owner configuration');
   if(config.officeStaffPmsProvisioning!==undefined&&typeof config.officeStaffPmsProvisioning!=='boolean')throw new Error('Invalid office staff PMS provisioning configuration');
+  if(config.officeStaffCrmProvisioning!==undefined&&typeof config.officeStaffCrmProvisioning!=='boolean')throw new Error('Invalid office staff CRM provisioning configuration');
   const packageAccessPolicy=config.packageAccessPolicy===true;
   if(config.nativePermissionOwner!==undefined && !['application','portal'].includes(config.nativePermissionOwner)) {
     throw new Error('Invalid native permission owner');
@@ -906,34 +907,59 @@ function createPortalServer(options={}) {
     }
     return result.staffCreation===undefined ? result : {...result,staffCreation:validatedStaffCreation(result.staffCreation)};
   }
-  async function prepareOfficeStaffPms(session,companyId,member,readDirectory) {
-    if (config.officeStaffPmsProvisioning!==true || !applicationOwnedPermissions || !packageAccessPolicy ||
-        member.status!=='ACTIVE' || member.officeAdmin!==false || member.id===session.user.id) return;
-    const officeApps=config.applicationCatalog.filter(app=>app.companyId===companyId);
-    const pms=officeApps.find(app=>app.id==='pms');
-    const backend=nativeProfiles.get(pms)?.baseUrl;
-    if (!backend) return;
-    const policy=member.packageAccess;
-    if (!policy || !['FOLLOW_PACKAGE','RESTRICTED'].includes(policy.mode) || !Array.isArray(policy.applications)) return;
-    let state='pending';
-    let otherAppsPending=false;
+  async function provisionOfficeStaffProfile(session,companyId,subject,app,backend) {
     try {
-      const applications=policy.mode==='FOLLOW_PACKAGE' ? (await readDirectory()).applications : policy.applications;
-      if (!applications.includes('PMS')) return;
-      otherAppsPending=officeApps.some(app=>app!==pms && applications.includes(app.id.toUpperCase()));
-      await ensureInstance(companyId,'pms',true);
-      // PMS independently verifies the live office roster before creating or reusing the profile.
-      const profile=await upstream(backend,'/api/tagtog/office/staff/'+member.id+'/provision',{
+      await ensureInstance(companyId,app,true);
+      // Each application independently verifies the office roster and target access.
+      const profile=await upstream(backend,'/api/tagtog/office/staff/'+subject+'/provision',{
         method:'POST',token:session.accessToken,timeoutMs:8000,
       });
-      if (profile?.subject===String(member.id) && positiveId(profile.pmsUserId) &&
+      if (profile?.subject!==String(subject)) return 'pending';
+      if (app==='pms' && positiveId(profile.pmsUserId) &&
           typeof profile.active==='boolean' && typeof profile.approved==='boolean') {
-        state=profile.active && profile.approved ? 'ready' : 'inactive';
+        return profile.active && profile.approved ? 'ready' : 'inactive';
+      }
+      if (app==='crm') {
+        if (profile.state==='review' && positiveId(profile.candidateId)) return 'review';
+        if (positiveId(profile.crmUserId) && typeof profile.active==='boolean' && Array.isArray(profile.roles)) {
+          if (!profile.active) return 'inactive';
+          return crmRoleMatches(profile.roles,'MANAGER') ? 'ready' : 'role_pending';
+        }
       }
     } catch (error) {
-      if (error?.status===409) state='review';
+      if (error?.status===409) return 'review';
     }
-    return {pending:state!=='ready'||otherAppsPending,profiles:[{application:'PMS',state}]};
+    return 'pending';
+  }
+  async function prepareOfficeStaffProfiles(session,companyId,member,readDirectory) {
+    if (!applicationOwnedPermissions || !packageAccessPolicy ||
+        member.status!=='ACTIVE' || member.officeAdmin!==false || member.id===session.user.id) return;
+    const policy=member.packageAccess;
+    if (!policy || !['FOLLOW_PACKAGE','RESTRICTED'].includes(policy.mode) || !Array.isArray(policy.applications)) return;
+    const officeApps=config.applicationCatalog.filter(app=>app.companyId===companyId);
+    const enabledApps=[
+      ['pms',config.officeStaffPmsProvisioning],
+      ['crm',config.officeStaffCrmProvisioning],
+    ].flatMap(([id,enabled])=>{
+      const instance=enabled===true && officeApps.find(app=>app.id===id);
+      const backend=nativeProfiles.get(instance)?.baseUrl;
+      return backend ? [{id,backend,application:id.toUpperCase()}] : [];
+    });
+    if (!enabledApps.length) return;
+    let applications;
+    try {
+      applications=policy.mode==='FOLLOW_PACKAGE' ? (await readDirectory()).applications : policy.applications;
+    } catch {
+      return {pending:true,profiles:enabledApps.map(({application})=>({application,state:'pending'}))};
+    }
+    const selected=enabledApps.filter(app=>applications.includes(app.application));
+    if (!selected.length) return;
+    const profiles=await Promise.all(selected.map(async ({id,backend,application})=>({
+      application,state:await provisionOfficeStaffProfile(session,companyId,member.id,id,backend),
+    })));
+    const otherAppsPending=officeApps.some(app=>applications.includes(app.id.toUpperCase()) &&
+      !selected.some(profile=>profile.id===app.id));
+    return {pending:otherAppsPending || profiles.some(profile=>profile.state!=='ready'),profiles};
   }
   async function forwardOfficeStaff(request,res,url,session,companyId,rawId,action,allowRestricted) {
     const endpoint=url.pathname;
@@ -1004,7 +1030,7 @@ function createPortalServer(options={}) {
         throw new HttpError(502,'IAM belum mengonfirmasi akses staf. Periksa daftar akun sebelum mencoba lagi.');
       }
       const configuredApps=config.applicationCatalog.some(app=>app.companyId===companyId);
-      const setup=ownOffice ? await prepareOfficeStaffPms(session,companyId,result,directory) : undefined;
+      const setup=ownOffice ? await prepareOfficeStaffProfiles(session,companyId,result,directory) : undefined;
       return json(res,201,{...result,...(setup ? {staffSetup:setup} : configuredApps ? {staffSetup:{pending:true,profiles:[]}} : {}),
         ...(ownOffice&&officeLinkEnabled?{loginPath:officeLoginPath(companyId)}:{})});
     }
@@ -1014,7 +1040,7 @@ function createPortalServer(options={}) {
     }
     if (action==='status' && payload.status==='INACTIVE') revokePortalSessions(session.issuer,targetId);
     const setup=ownOffice && action==='package-access'
-      ? await prepareOfficeStaffPms(session,companyId,result,directory) : undefined;
+      ? await prepareOfficeStaffProfiles(session,companyId,result,directory) : undefined;
     return json(res,200,setup ? {...result,staffSetup:setup} : result);
   }
   async function passwordChangeBody(request,url) {
@@ -1080,8 +1106,7 @@ function createPortalServer(options={}) {
     if (!isAdmin(session.user)||legacySession(session)|| !Number.isSafeInteger(companyId) ||
         !roles || typeof roles!=='object' || Array.isArray(roles) ||
         (selected!==undefined && !Array.isArray(selected)) ||
-        Object.entries(roles).some(([code,role])=> !packageAccessCodes.has(code) ||
-          !['USER','ADMIN'].includes(role) ||
+        Object.entries(roles).some(([code,role])=> !validInitialRole(code,role) ||
           (selected && !selected.includes(code)) ||
           ![...nativeProfiles.keys()].some(app=>app.companyId===companyId && app.id.toUpperCase()===code))) {
       throw new HttpError(400,'Pilih peran awal untuk aplikasi yang tersedia di kantor ini.');
@@ -2038,6 +2063,9 @@ async function loadConfig(environment = process.env) {
   if (environment.TAGTOG_OFFICE_STAFF_CREATION_SETTINGS) portal.officeStaffCreationSettings = environment.TAGTOG_OFFICE_STAFF_CREATION_SETTINGS === 'true';
   if (environment.TAGTOG_OFFICE_STAFF_PMS_PROVISIONING !== undefined) {
     portal.officeStaffPmsProvisioning = environment.TAGTOG_OFFICE_STAFF_PMS_PROVISIONING === 'true';
+  }
+  if (environment.TAGTOG_OFFICE_STAFF_CRM_PROVISIONING !== undefined) {
+    portal.officeStaffCrmProvisioning = environment.TAGTOG_OFFICE_STAFF_CRM_PROVISIONING === 'true';
   }
   if (environment.TAGTOG_OFFICE_STAFF_PASSWORD_ENABLED) portal.officeStaffPasswordEnabled = environment.TAGTOG_OFFICE_STAFF_PASSWORD_ENABLED === 'true';
   if (environment.TAGTOG_NATIVE_PERMISSION_OWNER !== undefined) portal.nativePermissionOwner = environment.TAGTOG_NATIVE_PERMISSION_OWNER;

@@ -2020,7 +2020,8 @@
         for (const code of applications) {
           if (fields.has(code)) continue;
           const role = field(code, 'select', {}, [
-            element('option', { value: 'USER' }, 'User ' + code),
+            code === 'CRM' ? element('option', { value: 'MANAGER' }, 'PIC CRM') : null,
+            element('option', { value: 'USER' }, code === 'CRM' ? 'User Klien CRM' : 'User ' + code),
             code === 'EMS' ? null : element('option', { value: 'ADMIN' }, 'Admin ' + code),
           ]);
           fields.set(code, role);
