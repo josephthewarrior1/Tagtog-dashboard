@@ -1453,7 +1453,7 @@ function createPortalServer(options={}) {
     res.removeHeader('X-Frame-Options');
     if(!session){
       res.writeHead(401,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
-      return res.end('<!doctype html><html lang="id"><meta charset="utf-8"><title>Sesi TAGTOG berakhir</title><h1>Masuk kembali ke TAGTOG</h1><p>Sesi TAGTOG untuk sinkronisasi sudah berakhir. Setelah masuk, buka lagi sinkronisasi di event CRM ini.</p><a href="/login" target="_blank" rel="noopener noreferrer">Masuk ke TAGTOG</a></html>');
+      return res.end('<!doctype html><html lang="id"><meta charset="utf-8"><title>Sesi TAGTOG berakhir</title><h1>Masuk kembali ke TAGTOG</h1><p>Buka tab Portal TAGTOG dan masuk dengan akun kantor yang sama. Kembali ke event CRM ini, tutup dialog, lalu buka lagi menu sync EMS.</p></html>');
     }
     const context=await dataSync.crmContext(session,entry.clientId,entry.eventId);
     if(context.companyId!==companyId || new URL(context.returnUrl).origin!==crmParentOrigin)

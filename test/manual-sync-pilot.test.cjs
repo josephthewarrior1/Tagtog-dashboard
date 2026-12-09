@@ -335,6 +335,8 @@ test('actual Portal HTTP keeps launcher paths intact and protects pilot writes w
   const anonymous=await request(embedded);
   assert.equal(anonymous.status,401);
   assert.match(anonymous.body,/Masuk kembali ke TAGTOG/);
+  assert.match(anonymous.body,/tab Portal TAGTOG/);
+  assert.doesNotMatch(anonymous.body,/<a\s/i);
   assert.equal(anonymous.headers['cache-control'],'no-store');
   const page=await request(embedded,{headers:actor.headers});
   assert.equal(page.status,200,page.body);
