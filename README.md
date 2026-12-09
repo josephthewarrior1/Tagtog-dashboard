@@ -2,6 +2,8 @@
 
 Portal workspace KIM Communication untuk membuka CRM, PMS, dan EMS lewat satu akun TAGTOG.
 
+Untuk menyiapkan checkout atau memperbarui satu aplikasi dari branch `tagtog`, ikuti [panduan GitHub Portal, CRM, PMS, dan EMS](docs/UPDATE-DARI-GITHUB.md).
+
 - Portal memakai IAM untuk login, sesi SSO, dan akses aplikasi. Setiap aplikasi tetap menggunakan izin internalnya.
 - Admin portal dapat mengelompokkan akun per kantor dan mengatur aplikasi serta masa aktif paket kantor.
 - Pengguna dapat kembali ke portal saat keluar dari aplikasi atau memilih **Keluar dari semua aplikasi** untuk mengakhiri sesi TAGTOG.

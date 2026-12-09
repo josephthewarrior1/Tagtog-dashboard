@@ -2093,7 +2093,7 @@ if (require.main === module) loadConfig().then(config => {
   const port = Number(process.env.TAGTOG_PORT || origin.port || 80);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ConfigFileError('TAGTOG_PORT must be a valid TCP port.');
   const server = createPortalServer(config);
-  server.listen(port, '127.0.0.1', () => process.stdout.write('TAGTOG portal: ' + origin.origin + '\n'));
+  server.listen(port, process.env.TAGTOG_BIND_HOST || '127.0.0.1', () => process.stdout.write('TAGTOG portal: ' + origin.origin + '\n'));
 }).catch(error => {
   const message = error instanceof ConfigFileError ? error.message : 'TAGTOG configuration is invalid. Check the portal options.';
   process.stderr.write(message + '\n');
