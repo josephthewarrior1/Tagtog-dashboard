@@ -164,7 +164,9 @@ function syntheticBridge(assigned=false,fixtureIds={}){
           assert(state.access.canSyncCrm||state.sourceOwner);
           assert.equal(input.expectedVersion,state.setup?.version??0);
           assert.equal(input.projectId,projectId);assert.equal(input.emsEventId,emsEventId);
-          state.setup={projectId,emsEventId,version:input.expectedVersion+1,picSubjects:input.picSubjects.map(Number)};
+          const subjects=input.picSubjects.map(Number);
+          const version=state.setup?.picSubjects.join(',')===subjects.join(',')?input.expectedVersion:input.expectedVersion+1;
+          state.setup={projectId,emsEventId,version,picSubjects:subjects};
           state.emsLink??=owned('ems',{eventId:emsEventId,version:1,clientAccountId:null,managed:false,sourceHash:input.sourceHash});
         }
         if(!state.access.canSyncCrm&&!state.sourceOwner&&state.setup&&!state.setup.picSubjects.includes(actorId))
@@ -230,6 +232,7 @@ test('CRM admin saves an EMS source and selected PIC without importing, then rev
   await assert.rejects(bridge.saveCrmSetup(session,{...setupInput,picUserIds:[13]}),e=>e.status===403);
   assert.equal(state.setup,undefined);
   assert.deepEqual((await bridge.saveCrmSetup(session,setupInput)).settings,{projectId,emsEventId,picUserIds:[12],version:1});
+  assert.equal((await bridge.saveCrmSetup(session,{...setupInput,expectedVersion:1})).settings.version,1);
   assert.equal(state.crmRows.size,0);
   assert(!state.requests.some(r=>r.pathname.endsWith('/apply')||r.pathname.endsWith('/snapshot')));
   await assert.rejects(bridge.saveCrmSetup(session,setupInput),e=>e.status===409);

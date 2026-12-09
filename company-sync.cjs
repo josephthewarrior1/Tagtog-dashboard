@@ -425,7 +425,9 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
    method:'POST',signed:true,body:{projectId,emsEventId,expectedVersion,picSubjects:selected.map(pic=>pic.iamSubject),
     sourceHash,project:{name:project.name,...schedule}}
   }));
-  check(saved&&saved.projectId===projectId&&saved.emsEventId===emsEventId&&saved.version===expectedVersion+1&&
+  const unchanged=existing&&existing.picSubjects.length===selected.length&&selected.every(pic=>existing.picSubjects.includes(pic.iamSubject));
+  check(saved&&saved.projectId===projectId&&saved.emsEventId===emsEventId&&
+   (saved.version===expectedVersion+1||unchanged&&saved.version===expectedVersion)&&
    saved.picSubjects.length===selected.length&&selected.every(pic=>saved.picSubjects.includes(pic.iamSubject)),
    502,'Konfirmasi penyimpanan pengaturan EMS tidak sesuai.');
   return {companyId:company.companyId,eventId:crmEventId,settings:settingsView(saved,pics)};
