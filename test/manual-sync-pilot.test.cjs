@@ -164,6 +164,7 @@ function syntheticBridge(assigned=false,fixtureIds={}){
           assert(state.access.canSyncCrm||state.sourceOwner);
           assert.equal(input.expectedVersion,state.setup?.version??0);
           assert.equal(input.projectId,projectId);assert.equal(input.emsEventId,emsEventId);
+          assert.equal(input.project.timezone,state.emsEvent.timezone);
           const subjects=input.picSubjects.map(Number);
           const version=state.setup?.picSubjects.join(',')===subjects.join(',')?input.expectedVersion:input.expectedVersion+1;
           state.setup={projectId,emsEventId,version,picSubjects:subjects};
@@ -187,7 +188,11 @@ function syntheticBridge(assigned=false,fixtureIds={}){
         return response({data:owned('ems',state.eventGrant)});
       }
       if(pathname==='/api/my-access')return response(state.access);
-      if(pathname==='/api/events')return response(app==='ems'?[state.emsEvent,{id:emsEventId+1,name:'Unrelated EMS'}]:state.crmEvents);
+      if(app==='ems'&&pathname===`/api/events/${emsEventId}`)return response(state.emsEvent);
+      if(pathname==='/api/events'){
+        const {timezone,...eventSummary}=state.emsEvent;
+        return response(app==='ems'?[eventSummary,{id:emsEventId+1,name:'Unrelated EMS'}]:state.crmEvents);
+      }
       if(pathname.endsWith(`/events/${emsEventId}/snapshot`))return response(owned(app,{event:state.emsEvent,
         attendanceIncluded:state.attendanceIncluded,registrations:state.registrations.map(row=>({...row,
           attendance:{status:state.attendance,checkedInAt:state.checkedInAt}}))}));
@@ -224,6 +229,7 @@ test('CRM admin saves an EMS source and selected PIC without importing, then rev
   const {bridge,state,session}=syntheticBridge(true,{projectId,emsEventId,crmEventId,selfServiceSetup:true,setupCrmEventIds:[crmEventId]});
   state.contextOverride={canBindSource:true};
   state.access.canSyncCrm=false;state.sourceOwner=true;
+  state.emsEvent.timezone='Asia/Jakarta';
   const setupInput={projectId,emsEventId,crmEventId,crmClientId:'crm-clone',expectedVersion:0,picUserIds:[12]};
   const options=await bridge.crmSetup(session,'crm-clone',crmEventId);
   assert.equal(options.canSetup,true);assert.equal(options.settings,null);

@@ -239,9 +239,9 @@ el('setup-form').onsubmit = async event => {
       'Pengaturan tersimpan. Akses sinkronisasi PIC untuk event ini telah dikosongkan.', 'success');
     await start();
   } catch (error) {
-    setupMessage(error.status === 409 ? 'Pengaturan berubah. Muat ulang dan periksa pilihan PIC sebelum menyimpan lagi.' : error.message, 'error');
+    setupMessage(error.message, 'error');
     el('setup-retry').hidden = false;
-    if (error.status === 409 || error.status === 403) el('setup-form').hidden = true;
+    if (error.status === 403) el('setup-form').hidden = true;
   } finally { state.busy = false; controls(); signal('busy', { busy: false }); }
 };
 function addRows() {

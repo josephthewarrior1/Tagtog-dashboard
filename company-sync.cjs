@@ -415,11 +415,10 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
    403,'Sumber EMS dan proyek ini tidak tersedia untuk event CRM tersebut.');
   const selected=pics.filter(pic=>picUserIds.includes(pic.userId));
   check(selected.length===picUserIds.length,403,'Salah satu PIC sudah tidak ditugaskan di event ini. Muat ulang daftar PIC.');
-  const events=await native(session,company,'ems','/api/events');
-  check(Array.isArray(events),502,'Daftar event EMS tidak valid.');
-  const event=events.find(value=>value.id===emsEventId);
-  check(event&&Number.isFinite(Date.parse(event.startAt))&&Number.isFinite(Date.parse(event.endAt)),409,'Jadwal sumber EMS belum tersedia.');
-  const schedule={startAt:new Date(event.startAt).toISOString(),endAt:new Date(event.endAt).toISOString(),timezone:event.timezone||'UTC'};
+  const event=await native(session,company,'ems','/api/events/'+emsEventId);
+  check(event?.id===emsEventId&&Number.isFinite(Date.parse(event.startAt))&&Date.parse(event.endAt)>Date.parse(event.startAt)&&
+   typeof event.timezone==='string'&&event.timezone.trim(),409,'Jadwal atau zona waktu event EMS belum tersedia.');
+  const schedule={startAt:new Date(event.startAt).toISOString(),endAt:new Date(event.endAt).toISOString(),timezone:event.timezone};
   const sourceHash=sha(canonical({projectId,name:project.name,schedule,clientAccountId:null}));
   const saved=parseCrmSetup(company,crmEventId,await native(session,company,'ems',setupRoute(company,crmEventId),{
    method:'POST',signed:true,body:{projectId,emsEventId,expectedVersion,picSubjects:selected.map(pic=>pic.iamSubject),
