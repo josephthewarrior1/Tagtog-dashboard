@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const {createCentralPermissions,requestRoute:centralPermissionRoute,rosterRoute:centralRosterRoute}=require('./central-permissions.cjs');
 const {readCompanyReadiness}=require('./company-readiness.cjs');
 const {createDataSync,settingsFor,SyncError}=require('./company-sync.cjs');
+const {manualSyncPilot}=require('./manual-sync-pilot.cjs');
 const {parseCrmHandoff}=require('./crm-handoff.cjs');
 const {serviceSettingsFor,createServiceAuth}=require('./service-auth.cjs');
 const {BackgroundError,createBackgroundStore,createBackgroundWorker}=require('./background-queue.cjs');
@@ -298,6 +299,7 @@ function createPortalServer(options={}) {
   });
   config.legacyIamBaseUrl=routing.legacy;
   config.applicationCatalog=applicationCatalog(config);
+  const syncPilot=manualSyncPilot(config);
   const nativeProfiles=nativeProfileBackends(config.applicationCatalog,config.nativeApplicationProfiles,
     [config.portalOrigin,config.iamBaseUrl,config.legacyIamBaseUrl,config.officeIamBaseUrl]);
   const officeEmsApp=config.officeEmsFirstAdminOrigin && config.applicationCatalog.find(app=>
@@ -367,8 +369,10 @@ function createPortalServer(options={}) {
   const loginThrottle=createLoginThrottle({limited:()=>new HttpError(429,'Too many sign-in attempts. Wait one minute.')});
   const passwordChangeThrottle=createLoginThrottle({limited:()=>new HttpError(429,'Terlalu banyak percobaan. Coba lagi dalam satu menit.')});
   const serviceAuth=createServiceAuth({settings:config.backgroundSync||null,catalog:config.applicationCatalog,syncSettings:config.dataSync||null,iamOrigin:config.iamBaseUrl,fetch:config.fetch});
+  const isPilotActor=session=>syncPilot?.isActor(session.user,
+    sessions.get(session.id)===session&&session.passwordAuthenticated===true&&!serviceAuth.isServiceSession(session));
   const backgroundStore=createBackgroundStore({directory:config.backgroundSync?.stateDirectory||null,companyIds:serviceAuth.companyIds()});
-  const dataSync=createDataSync({settings:config.dataSync||null,catalog:config.applicationCatalog,iamOrigin:config.iamBaseUrl,fetch:config.fetch,iam:(session,endpoint,options)=>iam(session,endpoint,options),ensureInstance:(companyId,app)=>ensureInstance(companyId,app,true),assertAccess:assertDataSyncAccess,isServiceSession:session=>serviceAuth.isServiceSession(session),backgroundManaged:(companyId,projectId)=>serviceAuth.available(companyId)&&backgroundStore.get(companyId,projectId)?.enabled===true});
+  const dataSync=createDataSync({settings:syncPilot?.settings||config.dataSync||null,catalog:syncPilot?.catalog||config.applicationCatalog,pilot:syncPilot,iamOrigin:config.iamBaseUrl,fetch:config.fetch,iam:(session,endpoint,options)=>iam(session,endpoint,options),ensureInstance:(companyId,app)=>ensureInstance(companyId,app,true),assertAccess:assertDataSyncAccess,isServiceSession:session=>serviceAuth.isServiceSession(session),backgroundManaged:(companyId,projectId)=>serviceAuth.available(companyId)&&backgroundStore.get(companyId,projectId)?.enabled===true});
   const backgroundControl=createBackgroundControl({auth:serviceAuth,bridge:dataSync,store:backgroundStore,iam:(session,endpoint,options)=>iam(session,endpoint,options),assertAccess:assertDataSyncAccess});
   const backgroundAlerts=createBackgroundAlerts({store:backgroundStore,assertAccess:assertDataSyncAccess,available:companyId=>serviceAuth.available(companyId),isServiceSession:session=>serviceAuth.isServiceSession(session)});
   const backgroundWorker=createBackgroundWorker({store:backgroundStore,lockDirectory:config.backgroundSync?.stateDirectory||null,execute:async(row,guard)=>dataSync.backgroundRun(serviceAuth.session(row.companyId,row.scope),row.scope,guard)});
@@ -597,7 +601,7 @@ function createPortalServer(options={}) {
       }
       return {id,companyId:app.companyId,launchUrl:config.portalOrigin+'/launch/'+id};
     });
-    const enabled=dataSync.available(activeCompany(session.user));
+    const enabled=dataSync.available(activeCompany(session.user))&&(!syncPilot||isPilotActor(session)&&!isAdmin(session.user));
     const managesStaff=isAdmin(session.user)&&!legacySession(session);
     const emsAdmin=!scanner && (canManageCloneEms(session,ems,nativeAccess) || Boolean(await visibleOfficeEmsClient(session,available)));
     const officeEmsSettingsEnabled=emsAdmin;
@@ -1310,11 +1314,12 @@ function createPortalServer(options={}) {
     return json(res,200,setup?{...saved,emsStaffSetup:setup}:saved);
   }
   async function assertDataSyncAccess(session){
-    if(serviceAuth.isServiceSession(session))return serviceAuth.assertAccess(session);
+    if(!syncPilot&&serviceAuth.isServiceSession(session))return serviceAuth.assertAccess(session);
     if(!session||sessions.get(session.id)!==session||session.signingOut||session.expiresAt<=Date.now())throw new SyncError(401,'Masuk kembali ke TAGTOG untuk menjalankan integrasi.');
     if(legacySession(session))throw new SyncError(403,'Integrasi memerlukan akun anggota company yang aktif.');
     session.user=await identity(session);const companyId=activeCompany(session.user);
     if(companyId===null||session.user.status!=='ACTIVE'||isAdmin(session.user))throw new SyncError(403,'Integrasi memerlukan akun anggota company yang aktif.');
+    if(syncPilot&&!isPilotActor(session))throw new SyncError(403,'Uji sinkron manual tidak tersedia untuk akun ini.');
     const available=await allowedApplications(session);
     if(!['pms','crm','ems'].every(id=>available.some(app=>app.id===id)))throw new SyncError(403,'Paket dan hak akun harus mengizinkan PMS, EMS, serta CRM untuk menjalankan penghubung data.');
     if(sessions.get(session.id)!==session||session.signingOut)throw new SyncError(401,'Sesi TAGTOG sudah berakhir.');
@@ -1531,6 +1536,7 @@ function createPortalServer(options={}) {
             if(!applications.some(app=>app.id==='pms'))throw new HttpError(401,'Your sign-in details or session are not valid.');
           }
           if(sessions.size>=1000)throw new HttpError(503,'The portal is busy. Try again shortly.');
+          if(syncPilot)session.passwordAuthenticated=true;
           sessions.set(id,session);setCookie(res,id);return json(res,200,{user:session.user,returnTo:pageAfterLogin(body.returnTo,session.user)});
         } catch(error) {
           rejected=error instanceof HttpError&&[400,401,403,404,413,415,422].includes(error.status);
@@ -1553,6 +1559,12 @@ function createPortalServer(options={}) {
         const route=pathname.slice('/api/data-sync'.length);
         if(!['GET','POST'].includes(request.method))throw new HttpError(405,'Method not allowed.');
         if(request.method==='POST'){assertOrigin(request);assertCsrf(request,session);}
+        if(syncPilot&&route==='/alerts'&&request.method==='GET'){
+          if(url.searchParams.size!==0)throw new HttpError(400,'Notifikasi mengikuti kantor akun yang sedang masuk.');
+          const companyId=await assertDataSyncAccess(session);
+          return json(res,200,{companyId,userId:session.user.id,items:[],total:0});
+        }
+        if(syncPilot)syncPilot.permitRoute(request.method,route);
         const query=key=>{if(url.searchParams.getAll(key).length!==1||[...url.searchParams.keys()].some(k=>k!==key))throw new HttpError(400,'Invalid integration selection.');return url.searchParams.get(key);};
         if(route==='/alerts'&&request.method==='GET'){if(url.searchParams.size!==0)throw new HttpError(400,'Notifikasi mengikuti kantor akun yang sedang masuk.');return json(res,200,await backgroundAlerts.list(session));}
         if(route==='/background'&&request.method==='GET'){const value=query('projectId');if(!/^[1-9]\d*$/.test(value)||!Number.isSafeInteger(Number(value)))throw new HttpError(400,'Pilih proyek PMS yang valid.');if(!serviceAuth.available(activeCompany(session.user))){await dataSync.projectForSync(session,Number(value));return json(res,200,{available:false,enabled:false,state:'OFF',revision:0,history:[],message:'Identitas layanan kantor belum disiapkan.'});}return json(res,200,await backgroundControl.status(session,Number(value)));}
@@ -1576,6 +1588,7 @@ function createPortalServer(options={}) {
       if(request.method==='GET'&&isApplicationLaunchPath(pathname)){
         const session=await authenticate(request,res),companyId=activeCompany(session.user);
         applicationAccessSession=session;
+        if(syncPilot?.isTester(session.user))throw new HttpError(403,'Akun uji hanya dapat menjalankan sinkronisasi di Portal.');
         const scanner=pathname==='/launch/ems-scanner';
         const appId=scanner?'ems':pathname.split('/')[2];
         const app=(await allowedApplications(session)).find(app=>app.id===appId);
@@ -1616,6 +1629,7 @@ function createPortalServer(options={}) {
         const sso=validateSsoRequest(url,config);const session=await authenticate(request,res,{optional:true});
         if(!session)return redirect(res,'/login?returnTo='+encodeURIComponent(url.pathname+url.search));
         applicationAccessSession=session;
+        if(syncPilot?.isTester(session.user))throw new HttpError(403,'Akun uji hanya dapat menjalankan sinkronisasi di Portal.');
         const authorizedCompany=activeCompany(session.user);
         if(authorizedCompany===null||(!sso.sharedOffices&&authorizedCompany!==sso.companyId)||!(await allowedApplications(session)).some(app=>app.companyId===authorizedCompany&&app.clientId===sso.clientId))throw new HttpError(403,'Aplikasi tersebut berada di company lain atau aksesnya belum diberikan.');
         const authorization=await iam(session,'/api/sso/authorize',{method:'POST',body:{clientId:sso.clientId,redirectUri:sso.redirectUri,codeChallenge:sso.codeChallenge,codeChallengeMethod:'S256'}});
@@ -1978,6 +1992,15 @@ function createPortalServer(options={}) {
         if(pathname==='/office'){
           if(!canOpenOfficeUsers(session))return redirect(res,'/');
           return await serve(res,'office.html');
+        }
+        if(pathname==='/integrations'&&syncPilot){
+          if(!isPilotActor(session)||isAdmin(session.user))return redirect(res,'/');
+          if(entry && entry.eventId===null){
+            syncPilot.permitCrmEntry({...entry,eventId:syncPilot.crmEventId});
+            const query=new URLSearchParams({crmClientId:entry.clientId,crmEventId:String(syncPilot.crmEventId)});
+            return redirect(res,'/integrations?'+query);
+          }
+          if(entry)syncPilot.permitCrmEntry(entry);
         }
         return await serve(res,pathname==='/admin/ai-quota'?'ai-quota.html':
           pathname==='/admin'||pathname===platformAdminPage?'admin.html':

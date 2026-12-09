@@ -49,7 +49,8 @@
   function controls(){
     const operationLocked=state.busy||state.backgroundBusy||activeJob()||bindingRefreshes>0,locked=operationLocked||state.needsRefresh,backgroundOn=backgroundOwnsSync();
     $('#integration-project').disabled=operationLocked||!state.projects.length;$('#refresh-projects').disabled=operationLocked;
-    $('#integration-settings').disabled=locked||!state.options;$('#ems-target').disabled=Boolean(state.options?.emsLink);$('#crm-target').disabled=Boolean(state.options?.crmLink)||Boolean(state.entry?.eventId);
+    const pilot=state.options?.manualPilot===true;
+    $('#integration-settings').disabled=locked||!state.options;$('#ems-target').disabled=pilot||Boolean(state.options?.emsLink);$('#crm-target').disabled=pilot||Boolean(state.options?.crmLink)||Boolean(state.entry?.eventId);
     $('#crm-destination').disabled=Boolean(state.options?.crmLink)||Boolean($('#crm-target').value);
     $('#customer-search').disabled=Boolean(state.options?.crmLink);$('#crm-customer').disabled=Boolean(state.options?.crmLink);
     const needsClassification=state.options?.crmLink&&state.options.crmLink.destination==null;
@@ -127,6 +128,7 @@
       if(app==='crm'&&state.entry?.eventId&&!link){const fixed=state.entry.eventId;if(!events.some(event=>Number(event.id)===fixed))throw new Error('Event CRM asal tidak tersedia. Buka kembali dari CRM.');select.value=String(fixed);}
       if(app==='crm'&&state.entry?.eventId&&link&&link.eventId!==state.entry.eventId)throw new Error('Proyek ini sudah terhubung ke event CRM lain. Pilih proyek yang sesuai.');
       if(link){const id=String(positive(link.eventId));if(!events.some(event=>String(event.id)===id))select.append(option(id,'Event '+app.toUpperCase()+' #'+id+' · sudah terhubung'));select.value=id;}else select.value=app==='crm'&&state.entry?.eventId?String(state.entry.eventId):'';
+      if(current.manualPilot)select.value=String(positive(events[0]?.id));
       $('#'+app+'-binding').hidden=!link;
     }
     const account=current.emsAccount;
@@ -137,6 +139,8 @@
     const previousCustomer=state.customer;
     state.customer=current.crmLink?.crmClientCompanyId?{id:positive(current.crmLink.crmClientCompanyId),name:Number(previousCustomer?.id)===Number(current.crmLink.crmClientCompanyId)?previousCustomer.name:'Perusahaan CRM #'+current.crmLink.crmClientCompanyId}:null;
     $('#customer-search').value='';$('#customer-search-status').textContent=current.crmLink?'Pelanggan pada tautan yang sudah tersimpan dipertahankan.':'';
+    const customerField=$('#crm-customer').closest('label');
+    for(const element of [$('#customer-search').closest('label'),$('#customer-search-status'),customerField,customerField.nextElementSibling])element.hidden=current.manualPilot===true;
     renderCustomers([]);renderSource();renderSchedule(true);renderCrmDestination();controls();
   }
   async function searchCustomers(){
@@ -266,7 +270,7 @@
     const response=await api('/api/data-sync/jobs'),jobs=Array.isArray(response)?response:response?.items;if(!Array.isArray(jobs))throw new Error('Riwayat belum dapat dibaca. Muat ulang riwayat.');
     if(!jobs.length){$('#sync-history').replaceChildren(node('p',{class:'integration-hint'},'Belum ada proses penghubung data untuk akun Anda di kantor ini.'));return;}
     $('#sync-history').replaceChildren(node('div',{class:'history-list'},...jobs.slice(0,30).map(job=>{const button=node('button',{class:'integration-text-button',type:'button'},'Lihat hasil');button.addEventListener('click',()=>watchJob(job.id).catch(error=>message(error.message)));return node('div',{class:'history-row'},node('div',{},node('strong',{},job.projectName||'Proyek PMS #'+job.projectId),node('p',{},job.createdAt?dateTime(job.createdAt):'Proses terakhir pada proyek ini')),node('span',{class:'integration-badge '+(job.status==='SUCCEEDED'?'success':['QUEUED','RUNNING'].includes(job.status)?'working':'danger')},labels[job.status]||'Perlu ditinjau'),button);})));}
-  function autoAllowed(){if(workspaceEms())return false;const destination=state.options?.crmLink?.destination||(state.job?.status==='SUCCEEDED'&&Number(state.job.projectId)===Number(state.project?.id)?state.job.result?.crm?.destination:null);return ['COMPANY','PARTICIPANT'].includes(destination)&&Boolean(state.project&&(state.project.links||(state.job?.status==='SUCCEEDED'&&Number(state.job.projectId)===Number(state.project.id))));}
+  function autoAllowed(){if(workspaceEms()||state.options?.manualPilot)return false;const destination=state.options?.crmLink?.destination||(state.job?.status==='SUCCEEDED'&&Number(state.job.projectId)===Number(state.project?.id)?state.job.result?.crm?.destination:null);return ['COMPANY','PARTICIPANT'].includes(destination)&&Boolean(state.project&&(state.project.links||(state.job?.status==='SUCCEEDED'&&Number(state.job.projectId)===Number(state.project.id))));}
   function resetBackground(){
     backgroundRevision++;backgroundFetch++;clearTimeout(backgroundTimer);backgroundTimer=null;
     for(const request of backgroundRequests)request.abort();backgroundRequests.clear();
