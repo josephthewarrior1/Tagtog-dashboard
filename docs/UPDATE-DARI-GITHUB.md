@@ -51,4 +51,6 @@ Untuk menu Pengaturan yang ditampilkan di dalam Portal, isi URL publik frontend 
 
 Selesainya build berarti image siap diuji. Container yang sedang melayani pengguna tetap menggunakan image sebelumnya sampai operator memilih tag baru di konfigurasi deployment dan membuat ulang service terkait. Untuk Portal, berikan konfigurasi lewat `TAGTOG_CONFIG_FILE` dan pasang port container `19720` pada jaringan reverse proxy.
 
+Pada pilot shared-office EMS, lookup Direktori di Booths dinonaktifkan. Konektor Direktori yang tersedia memakai satu identitas kantor tetap. Untuk clone yang khusus melayani satu kantor, gunakan build API default tanpa flag shared-office dan berikan URL serta kredensial Direktori milik kantor tersebut.
+
 [Konfigurasi Portal](RUNNING-PORTAL.md) · [Profil web EMS clone](https://github.com/josephthewarrior1/ems-v2/tree/tagtog/EMS-Source/TAGTOG-Web)
