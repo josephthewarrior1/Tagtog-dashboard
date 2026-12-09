@@ -221,7 +221,13 @@ test('a linked event can grant sync to a human without workspace-wide EMS sync p
   assert.equal((await bridge.choices(session,projectId)).emsCanSyncCrm,true);
   state.attendance='PRESENT';
   state.checkedInAt='2026-12-08T11:32:00Z';
-  const queued=await bridge.apply(session,(await bridge.preview(session,selected)).previewToken);
+  assert.equal((await bridge.preview(session,selected)).ems.participants,undefined);
+  const fromEvent={...selected,crmEntry:{clientId:'crm-clone',eventId:crmEventId}};
+  const current=await bridge.preview(session,fromEvent);
+  assert.deepEqual(current.ems.participants,[{name:'Synthetic Pilot',status:'CONFIRMED',attendance:'PRESENT'}]);
+  await assert.rejects(bridge.preview(session,{...fromEvent,crmEntry:{...fromEvent.crmEntry,eventId:crmEventId+1}}),error=>error.status===403);
+  await assert.rejects(bridge.preview(session,{...fromEvent,crmEntry:{...fromEvent.crmEntry,clientId:'another-office'}}),error=>error.status===403);
+  const queued=await bridge.apply(session,current.previewToken);
   await bridge.waitForIdle();
   assert.equal((await bridge.job(session,queued.id)).status,'SUCCEEDED');
   assert.equal(state.crmRows.get(registrationId).attendance.status,'PRESENT');
@@ -279,6 +285,13 @@ test('actual Portal HTTP keeps launcher paths intact and protects pilot writes w
       if(route==='/api/me/systems'||route==='/api/me/permissions')return data([]);
       if(route==='/api/sso/authorize')return data({code:'local-authorize-code'});
       if(route==='/api/auth/tagtog/exchange')return data({token:'pms-test-native-token'.repeat(2)});
+      if(upstream==='http://127.0.0.1:19842'){
+        if(route==='/api/tagtog/exchange')return data({token:'crm-test-native-token'.repeat(2)});
+        if(route===`/api/integrations/tagtog/events/${crmEventId}/context`)return data({
+          eventId:crmEventId,linked:false,companyId,datasetId:config.manualSyncPilot.applications.crm.datasetId
+        });
+        if(route==='/api/events')return data([{id:crmEventId,name:'Synthetic CRM',syncDestination:'PARTICIPANT'}]);
+      }
       if(route.startsWith('/api/integrations/')){
         nativeCalls.push({upstream,route,method});
         assert.equal(upstream,'http://127.0.0.1:19844');
@@ -315,7 +328,26 @@ test('actual Portal HTTP keeps launcher paths intact and protects pilot writes w
   assert.equal(other.view.dataSync.available,false);
   assert.deepEqual(actor.view.apps,other.view.apps);
   assert.equal((await request('/integrations',{headers:other.headers})).headers.location,'/');
-  assert.equal((await request('/integrations',{headers:actor.headers})).status,200);
+  const regular=await request('/integrations',{headers:actor.headers});
+  assert.equal(regular.status,200);
+  assert.equal(regular.headers['x-frame-options'],'DENY');
+  const embedded='/integrations/crm-event?crmClientId=crm-clone&crmEventId='+crmEventId;
+  const anonymous=await request(embedded);
+  assert.equal(anonymous.status,401);
+  assert.match(anonymous.body,/Masuk kembali ke TAGTOG/);
+  assert.equal(anonymous.headers['cache-control'],'no-store');
+  const page=await request(embedded,{headers:actor.headers});
+  assert.equal(page.status,200,page.body);
+  assert.equal(page.headers['x-frame-options'],undefined);
+  assert.match(page.headers['content-security-policy'],/frame-ancestors https:\/\/crm\.fixture\.test$/);
+  assert.match(page.body,/name="crm-parent-origin" content="https:\/\/crm\.fixture\.test"/);
+  assert.doesNotMatch(page.body,/\{\{CRM_PARENT_ORIGIN\}\}/);
+  assert.equal((await request(embedded,{headers:other.headers})).status,403);
+  assert.equal((await request(embedded.replace(/601$/,'602'),{headers:actor.headers})).status,403);
+  const unknown=await request(embedded.replace('crm-clone','another-office'),{headers:actor.headers});
+  assert.equal(unknown.status,403);
+  assert.equal(unknown.headers['x-frame-options'],'DENY');
+  assert.equal((await request('/crm-event-sync.html',{headers:actor.headers})).status,404);
   assert.equal((await request('/integrations?crmClientId=crm-clone',{headers:actor.headers})).headers.location,'/integrations?crmClientId=crm-clone&crmEventId=601');
   assert.equal((await request('/integrations?crmClientId=crm-clone&crmEventId=602',{headers:actor.headers})).status,403);
   assert.equal((await request('/api/data-sync/projects',{headers:other.headers})).status,403);

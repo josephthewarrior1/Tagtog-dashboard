@@ -130,7 +130,27 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
   const fingerprint=sha(canonical({companyId:company.companyId,datasets:APPS.map(app=>company.apps[app].datasetId),selection,sourceHash:project.sourceHash,links:project.links,emsLink,crmLink,snapshot,accountId}));return{company,selection,project,emsLink,crmLink,snapshot,emsBody,crmBody,preview,fingerprint};
  }
  function summary(plan){return{companyId:plan.company.companyId,project:{id:plan.project.id,name:plan.project.name,sourceHash:plan.project.sourceHash,links:plan.project.links},ems:{eventId:plan.emsLink?.eventId||plan.selection.ems.targetEventId||null,managed:plan.emsLink?.managed??!plan.selection.ems.targetEventId,action:plan.emsLink?'SYNC':plan.selection.ems.targetEventId?'LINK_EXISTING':'CREATE_DRAFT',schedule:plan.emsBody.project,registrationCount:plan.snapshot?.registrations.length||0},crm:{eventId:plan.crmLink?.eventId||plan.selection.crm.targetEventId||null,action:plan.crmLink?'SYNC':plan.selection.crm.targetEventId?'LINK_EXISTING':'CREATE',...plan.preview,destination:crmDestination(plan.preview.destination||plan.crmLink?.destination||plan.selection.crm.destination)},canApply:plan.preview.canApply===true};}
- async function preview(session,input){const plan=await prepare(session,input);for(const[id,p]of plans)if(p.expiresAt<=clock())plans.delete(id);check(plans.size<200,503,'Pratinjau integrasi sedang penuh. Tunggu sebentar.');const token=crypto.randomBytes(32).toString('base64url');plans.set(token,{session,actorId:session.user.id,companyId:plan.company.companyId,selection:plan.selection,fingerprint:plan.fingerprint,expiresAt:clock()+5*60000});return{...summary(plan),previewToken:token,expiresAt:new Date(clock()+5*60000).toISOString()};}
+ async function preview(session,input){
+  const plan=await prepare(session,input);
+  const result=summary(plan);
+  const entry=plan.selection.crmEntry;
+  if(entry?.eventId && entry.eventId===result.crm.eventId &&
+      plan.snapshot && plan.selection.ems.targetEventId===plan.snapshot.event.id &&
+      !options.isServiceSession?.(session)){
+   result.ems.participants=plan.snapshot.registrations.map(registration=>({
+    name:typeof registration.fullName==='string'?registration.fullName:'',
+    status:typeof registration.status==='string'?registration.status:null,
+    attendance:plan.snapshot.attendanceIncluded===true && typeof registration.attendance?.status==='string'?
+     registration.attendance.status:null
+   }));
+  }
+  for(const[id,p]of plans)if(p.expiresAt<=clock())plans.delete(id);
+  check(plans.size<200,503,'Pratinjau integrasi sedang penuh. Tunggu sebentar.');
+  const token=crypto.randomBytes(32).toString('base64url');
+  const expiresAt=clock()+5*60000;
+  plans.set(token,{session,actorId:session.user.id,companyId:plan.company.companyId,selection:plan.selection,fingerprint:plan.fingerprint,expiresAt});
+  return{...result,previewToken:token,expiresAt:new Date(expiresAt).toISOString()};
+ }
  async function apply(session,token,guard){check(typeof token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(token),400,'Buka pratinjau integrasi terlebih dahulu.');const company=await context(session),plan=plans.get(token);check(!guard||guard(),409,'Sinkron otomatis sudah dihentikan.');check(plan&&plan.session===session&&plan.actorId===session.user.id&&plan.companyId===company.companyId&&plan.expiresAt>clock(),409,'Pratinjau sudah berakhir. Muat pratinjau terbaru.');const key=company.companyId+'/'+plan.selection.projectId,existing=active.get(key);if(existing){try{return store.get(company.companyId,session.user.id,existing);}catch(error){if(error.status!==404)throw error;throw new SyncError(409,'Sinkronisasi lain sedang berjalan pada proyek ini.',{code:'SYNC_BUSY'});}}plans.delete(token);
   const job={id:crypto.randomUUID(),bootId,companyId:company.companyId,actorId:session.user.id,projectId:plan.selection.projectId,status:'QUEUED',phase:'VALIDATE',createdAt:new Date(clock()).toISOString(),updatedAt:new Date(clock()).toISOString(),message:'Menunggu pemeriksaan sumber terbaru.',result:null};store.put(company.companyId,job);active.set(key,job.id);
   const previous=queues.get(company.companyId)||Promise.resolve();const running=previous.catch(()=>{}).then(()=>execute(session,plan,job,guard)).catch(()=>{}).finally(()=>{if(active.get(key)===job.id)active.delete(key);if(queues.get(company.companyId)===running)queues.delete(company.companyId);});queues.set(company.companyId,running);return publicJob(job);

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="crm-parent-origin" content="{{CRM_PARENT_ORIGIN}}">
+  <title>Tarik peserta dari EMS</title>
+  <link rel="stylesheet" href="/crm-event-sync.css">
+  <script src="/crm-event-sync.js" defer></script>
+</head>
+<body>
+  <main>
+    <p id="destination" hidden></p>
+    <form id="source">
+      <label id="project-field" hidden>Proyek PMS <select id="project"></select></label>
+      <label>Event EMS <select id="ems" required disabled><option value="">Memuat event…</option></select></label>
+      <button id="preview" disabled type="submit">Preview peserta</button>
+    </form>
+    <p id="notice" role="status" aria-live="polite">Memuat pilihan event EMS…</p>
+    <section id="review" hidden aria-labelledby="review-heading">
+      <h2 id="review-heading" tabindex="-1">Pratinjau peserta</h2>
+      <p id="counts"></p>
+      <div class="table-wrap">
+        <table><thead><tr><th>Nama peserta</th><th>Pendaftaran</th><th>Kehadiran</th></tr></thead><tbody id="participants"></tbody></table>
+      </div>
+      <button id="more" class="secondary" type="button" hidden>Tampilkan berikutnya</button>
+      <div id="conflicts"></div>
+      <button id="apply" type="button" disabled>Konfirmasi sync</button>
+    </section>
+    <button id="retry-job" class="secondary" type="button" hidden>Cek hasil sync</button>
+  </main>
+</body>
+</html>

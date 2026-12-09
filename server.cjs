@@ -1346,6 +1346,8 @@ function createPortalServer(options={}) {
     try{await config.ensureInstance(companyId,app,backendOnly);}catch{throw new HttpError(503,'Workspace kantor sedang tidak tersedia. Coba lagi sebentar.');}
   }
   const publicFiles=new Set(['login.js','logout.js','set-password.js','auth.css','styles.css','app.js','config.js','admin.js','admin.css','office.js','office.css','integration.js','integration.css','classification-ui.js','sync-alerts-ui.js','ai-quota.js','ai-quota.css','theme.css','portal-shell.js','profile-password.js','account-menu.js','assets/company-directory.css','assets/inter-variable.woff2','assets/dm-sans-latin-600.woff2','assets/dm-sans-latin-700.woff2','assets/Inter-LICENSE.txt','assets/DM-Sans-LICENSE.txt']);
+  publicFiles.add('crm-event-sync.js');
+  publicFiles.add('crm-event-sync.css');
   if (applicationSettingsEnabled) {
     publicFiles.add('application-settings.js');
     publicFiles.add('assets/application-settings.css');
@@ -1383,11 +1385,13 @@ function createPortalServer(options={}) {
     res.writeHead(200,{'Content-Type':contentTypes[path.extname(file)],'Cache-Control':'no-store'});
     return res.end(content);
   }
-  async function serve(res,relative,{pmsLogin=false,officeLogin=false,directoryPage,settingsPage,accessDeniedPage}={}) {
+  async function serve(res,relative,{pmsLogin=false,officeLogin=false,directoryPage,settingsPage,accessDeniedPage,crmParentOrigin}={}) {
     const absolute=path.resolve(config.root,relative);
     if (!absolute.startsWith(path.resolve(config.root)+path.sep)) throw new HttpError(404,'Not found.');
     let content;try {content=await fs.readFile(absolute);} catch {throw new HttpError(404,'Not found.');}
-    if(accessDeniedPage){
+    if(relative==='crm-event-sync.html' && crmParentOrigin){
+      content=content.toString('utf8').replaceAll('{{CRM_PARENT_ORIGIN}}',crmParentOrigin);
+    } else if(accessDeniedPage){
       if(accessDeniedPage.settings){
         content=content.toString('utf8')
           .replaceAll('Akses aplikasi belum tersedia','Pengaturan belum tersedia')
@@ -1435,12 +1439,34 @@ function createPortalServer(options={}) {
     const directoryBridge=directoryBridges.get(activeCompany(session.user));
     return directoryBridge.forward(request,res,url,(fragment,status)=>serve(res,'index.html',{directoryPage:{fragment,status}}));
   }
+  async function serveCrmEventSync(request,res,url) {
+    if(request.method!=='GET')throw new HttpError(405,'Method not allowed.');
+    const entry=crmHandoff(url,true);
+    if(!entry.eventId)throw new HttpError(400,'Buka sinkronisasi dari event CRM yang ingin diisi.');
+    const session=await authenticate(request,res,{optional:true});
+    const companyId=session && activeCompany(session.user);
+    const app=config.applicationCatalog.find(row=>row.id==='crm' && row.clientId===entry.clientId &&
+      (!session || row.sharedOffices===true || row.companyId===companyId));
+    if(!app)throw new HttpError(403,'Tautan sinkronisasi tidak sesuai dengan aplikasi CRM kantor ini.');
+    const crmParentOrigin=new URL(app.frontendUrl).origin;
+    res.setHeader('Content-Security-Policy',localPageCsp.replace("frame-ancestors 'none'","frame-ancestors "+crmParentOrigin));
+    res.removeHeader('X-Frame-Options');
+    if(!session){
+      res.writeHead(401,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+      return res.end('<!doctype html><html lang="id"><meta charset="utf-8"><title>Sesi TAGTOG berakhir</title><h1>Masuk kembali ke TAGTOG</h1><p>Sesi TAGTOG untuk sinkronisasi sudah berakhir. Setelah masuk, buka lagi sinkronisasi di event CRM ini.</p><a href="/login" target="_blank" rel="noopener noreferrer">Masuk ke TAGTOG</a></html>');
+    }
+    const context=await dataSync.crmContext(session,entry.clientId,entry.eventId);
+    if(context.companyId!==companyId || new URL(context.returnUrl).origin!==crmParentOrigin)
+      throw new HttpError(403,'Akses sinkronisasi tidak sesuai dengan kantor aktif.');
+    return serve(res,'crm-event-sync.html',{crmParentOrigin});
+  }
   const server=http.createServer(async(request,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');
     let applicationAccessSession;
     try {
       if (request.headers.host!==new URL(config.portalOrigin).host) throw new HttpError(400,'Open the configured local TAGTOG address.');
       const url=new URL(request.url,config.portalOrigin); const pathname=url.pathname;
+      if(pathname==='/integrations/crm-event')return await serveCrmEventSync(request,res,url);
       if (pathname==='/pengaturan' && applicationSettingsEnabled) {
         if (request.method!=='GET') throw new HttpError(405,'Method not allowed.');
         const session=await authenticate(request,res,{optional:true,allowPasswordSetup:true});
