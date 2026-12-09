@@ -12,7 +12,7 @@ const uuid=value=>typeof value==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9
 const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const key=value=>typeof value==='string'&&value.length>=minKeyLength&&value.length<=1024&&value.trim()===value;
 const participantDestination=value=>typeof value==='string'&&value.toUpperCase()==='PARTICIPANT';
-const apiRoutes=new Set(['GET /projects','GET /options','GET /crm-context','POST /preview','POST /apply','GET /jobs']);
+const apiRoutes=new Set(['GET /projects','GET /options','GET /crm-context','GET /crm-sources','POST /preview','POST /apply','GET /jobs']);
 
 function configured(condition){
   if(!condition)throw new Error('Invalid manual synchronization pilot configuration.');
@@ -22,19 +22,10 @@ function inScope(condition,status=403){
   if(!condition)throw new SyncError(status,'Pilihan berada di luar uji sinkron manual.');
 }
 
-function manualSyncPilot(config,clock=Date.now){
-  const input=config.manualSyncPilot;
-  if(input===undefined)return null;
-  configured(record(input)&&input.enabled===true&&!config.dataSync&&!config.backgroundSync);
-  const {companyId,actorId,testerActorId,projectId,emsEventId,crmEventId,registrationId,registrationEmail,expiresAt,applications}=input;
+function cloneRegistrations(config,companyId,applications){
   const backends=config.portalOrigin==='https://portal.tagtog.id'&&companyId===1
     ?cloneBackends:config.portalOrigin==='http://127.0.0.1:19820'?fixtureBackends:null;
-  configured(backends&&[companyId,actorId,projectId,emsEventId,crmEventId,registrationId].every(positive));
-  configured(testerActorId===undefined||(positive(testerActorId)&&testerActorId!==actorId));
-  configured(typeof registrationEmail==='string'&&/^sync-pilot-[a-z0-9-]{4,50}@[a-z0-9-]+\.example\.test$/.test(registrationEmail));
-  const expiry=Date.parse(expiresAt);
-  configured(typeof expiresAt==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(expiresAt)&&
-    Number.isFinite(expiry)&&expiry<=clock()+maxPilotDurationMs);
+  configured(backends&&positive(companyId));
   configured(record(applications)&&Object.keys(applications).length===apps.length);
   const catalog=[],registrations={},datasets=new Set(),keys=new Set();
   for(const app of apps){
@@ -56,7 +47,33 @@ function manualSyncPilot(config,clock=Date.now){
       ...(app==='pms'?{}:{connectorSecret:registration.connectorSecret})});
   }
 
-  const configuredCrmClient=registrations.crm.clientId;
+  return {catalog:Object.freeze(catalog),settings:Object.freeze({owner:OWNER,
+    companies:Object.freeze([Object.freeze({companyId,apps:Object.freeze(registrations)})])})};
+}
+
+function assignedEventSync(config){
+  const input=config.assignedEventSync;
+  if(input===undefined)return null;
+  configured(record(input)&&input.enabled===true&&!config.manualSyncPilot&&!config.dataSync&&!config.backgroundSync&&
+    Object.keys(input).every(key=>['enabled','companyId','applications','allowedCrmEventIds'].includes(key)));
+  const ids=input.allowedCrmEventIds;
+  configured(ids===undefined || Array.isArray(ids)&&ids.length>0&&ids.length<=100&&ids.every(positive)&&new Set(ids).size===ids.length);
+  return {...cloneRegistrations(config,input.companyId,input.applications),allowedCrmEventIds:ids&&Object.freeze([...ids])};
+}
+
+function manualSyncPilot(config,clock=Date.now){
+  const input=config.manualSyncPilot;
+  if(input===undefined)return null;
+  configured(record(input)&&input.enabled===true&&!config.assignedEventSync&&!config.dataSync&&!config.backgroundSync);
+  const {companyId,actorId,testerActorId,projectId,emsEventId,crmEventId,registrationId,registrationEmail,expiresAt,applications}=input;
+  configured([companyId,actorId,projectId,emsEventId,crmEventId,registrationId].every(positive));
+  configured(testerActorId===undefined||(positive(testerActorId)&&testerActorId!==actorId));
+  configured(typeof registrationEmail==='string'&&/^sync-pilot-[a-z0-9-]{4,50}@[a-z0-9-]+\.example\.test$/.test(registrationEmail));
+  const expiry=Date.parse(expiresAt);
+  configured(typeof expiresAt==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(expiresAt)&&
+    Number.isFinite(expiry)&&expiry<=clock()+maxPilotDurationMs);
+  const configuredApps=cloneRegistrations(config,companyId,applications);
+  const configuredCrmClient=configuredApps.settings.companies[0].apps.crm.clientId;
   const isTester=user=>testerActorId!==undefined&&user?.id===testerActorId&&user.company?.id===companyId;
   // IAM omits actorType from some /api/me profiles. Its password-login lane and refresh reject service users.
   const isActor=(user,passwordAuthenticated)=>passwordAuthenticated===true&&clock()<expiry&&user?.status==='ACTIVE'&&
@@ -66,8 +83,7 @@ function manualSyncPilot(config,clock=Date.now){
   const permitCrmEntry=entry=>inScope(entry?.clientId===configuredCrmClient&&entry.eventId===crmEventId);
   return Object.freeze({
     projectId,emsEventId,crmEventId,isActor,isTester,
-    catalog:Object.freeze(catalog),
-    settings:Object.freeze({owner:OWNER,companies:Object.freeze([Object.freeze({companyId,apps:Object.freeze(registrations)})])}),
+    ...configuredApps,
     permitRoute(method,route){
       inScope(apiRoutes.has(method+' '+route)||(method==='GET'&&/^\/jobs\/[0-9a-f-]+$/i.test(route)),404);
     },
@@ -104,4 +120,4 @@ function manualSyncPilot(config,clock=Date.now){
   });
 }
 
-module.exports={manualSyncPilot};
+module.exports={manualSyncPilot,assignedEventSync};

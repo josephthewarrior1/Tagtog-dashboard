@@ -83,10 +83,10 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
  function emsSource(snapshot){const{companyId,datasetId,event,registrations,attendanceIncluded}=snapshot;for(const r of registrations){check(positive(r.registrationId)&&(r.participantId==null||positive(r.participantId)),502,'ID peserta EMS tidak valid.');check(r.registeredAt==null||validRegisteredAt(r.registeredAt),502,'Waktu registrasi EMS harus memiliki zona waktu yang jelas.');}check(new Set(registrations.map(r=>r.registrationId)).size===registrations.length,409,'Snapshot EMS memiliki ID pendaftaran berulang.');return{companyId,datasetId,event:{...event,timezone:event.timezone||'UTC'},registrations:[...registrations].sort((a,b)=>a.registrationId-b.registrationId),attendanceIncluded};}
  function crmDigest(project,snapshot){return sha(canonical({pms:project.sourceHash,ems:registrationBusinessSnapshot(snapshot)}));}
  function day(instant,timezone){const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(instant)).map(p=>[p.type,p.value]));return parts.year+'-'+parts.month+'-'+parts.day;}
- async function eventSyncGrant(session, company, access, projectId, eventId) {
-  if (!pilot || !positive(eventId) || access?.scope !== 'WORKSPACE' || access.canSyncCrm === true) return false;
-  pilot.permitProject(projectId);
-  check(eventId === pilot.emsEventId && !options.isServiceSession?.(session), 403, 'Izin sinkronisasi event tidak sesuai.');
+ async function eventSyncGrant(session, company, access, projectId, eventId, fromCrm=false) {
+  if ((!pilot && !fromCrm) || !positive(eventId) || access?.scope !== 'WORKSPACE' || (!fromCrm && access.canSyncCrm === true)) return false;
+  pilot?.permitProject(projectId);
+  check((!pilot || eventId === pilot.emsEventId) && !options.isServiceSession?.(session), 403, 'Izin sinkronisasi event tidak sesuai.');
   const result=owned(company,'ems',await native(session,company,'ems',
    '/api/integrations/tagtog/projects/'+projectId+'/events/'+eventId+'/access',{signed:true}));
   check(result.scope==='EVENT' && result.sourceProjectId===projectId && result.eventId===eventId && result.canSyncCrm===true,
@@ -105,16 +105,28 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
   check((selection.clientAccountId == null || selection.clientAccountId === account.id) && (!link || link.clientAccountId === account.id), 403, 'Akun pelanggan EMS berada di luar akses akun ini.');
   return account.id;
  }
- async function prepare(session,input,rentalOnly=false){const company=await context(session),selection=normalizeInput(input);pilot?.validateSelection(selection);if(selection.crmEntry)check(selection.crmEntry.clientId===company.apps.crm.clientId,403,'Tautan CRM berasal dari company lain. Buka kembali dari CRM kantor Anda.');const project=await source(session,company,selection.projectId);const emsLink=await readLink(session,company,'ems',project.id),crmLink=await readLink(session,company,'crm',project.id);if(selection.crmEntry?.eventId)check((crmLink?.eventId||selection.crm.targetEventId)===selection.crmEntry.eventId,409,'Event CRM asal harus tetap menjadi tujuan. Pilih proyek yang benar sebelum melanjutkan.');
+ async function prepare(session,input,rentalOnly=false){const company=await context(session),selection=normalizeInput(input);pilot?.validateSelection(selection);if(selection.crmEntry)check(selection.crmEntry.clientId===company.apps.crm.clientId,403,'Tautan CRM berasal dari company lain. Buka kembali dari CRM kantor Anda.');
+  const entry=selection.crmEntry;
+  if(options.crmEventOnly)check(entry?.eventId && entry.eventId===selection.crm.targetEventId && selection.ems.targetEventId &&
+    !selection.schedule && !selection.crm.destination && !options.isServiceSession?.(session),403,'Pilih sumber dari event CRM yang sedang dibuka.');
+  const metadata=entry?.eventId?await crmMetadata(session,company,entry.eventId,true):null;
+  if(metadata?.linked)check(metadata.pmsProjectId===selection.projectId && (!selection.ems.targetEventId || metadata.emsEventId===selection.ems.targetEventId),
+    409,'Event CRM sudah memiliki sumber. Gunakan proyek dan event EMS yang terhubung.');
+  const project=await source(session,company,selection.projectId);const emsLink=await readLink(session,company,'ems',project.id),crmLink=await readLink(session,company,'crm',project.id);if(entry?.eventId)check((crmLink?.eventId||selection.crm.targetEventId)===entry.eventId,409,'Event CRM asal harus tetap menjadi tujuan. Pilih proyek yang benar sebelum melanjutkan.');
+  if(metadata && !pilot){
+   check(metadata.linked===Boolean(crmLink),409,'Hubungan event CRM berubah. Muat ulang pilihan sumber.');
+   check(emsLink || metadata.canBindSource===true,403,'Admin perlu menghubungkan sumber EMS ke proyek ini terlebih dahulu.');
+   check(selection.crm.clientCompanyId===null || selection.crm.clientCompanyId===crmLink?.crmClientCompanyId,409,'Pelanggan CRM harus mengikuti hubungan yang tersimpan.');
+  }
   pilot?.validateLinks(project,emsLink,crmLink);
   for(const[app,link]of [['ems',emsLink],['crm',crmLink]])if(link){const target=selection[app].targetEventId;check(target===null||target===link.eventId,409,'Proyek sudah mempunyai hubungan '+app.toUpperCase()+'. Tujuan tidak dapat diganti diam-diam.');}
   if(project.links){check(emsLink&&crmLink&&project.links.ems.eventId===emsLink.eventId&&project.links.crm.eventId===crmLink.eventId&&project.links.ems.datasetId===company.apps.ems.datasetId&&project.links.crm.datasetId===company.apps.crm.datasetId,409,'Metadata hubungan antar aplikasi berbeda. Periksa hubungan sebelum melanjutkan.');}
   const access=await native(session,company,'ems','/api/my-access');
   if(pilot)check(access?.scope==='WORKSPACE',403,'Akun ini memerlukan akses workspace EMS.');
-  const eventGrant=await eventSyncGrant(session,company,access,project.id,emsLink?.eventId);
+  const eventGrant=await eventSyncGrant(session,company,access,project.id,emsLink?.eventId,!!metadata && !pilot);
   const accountId=emsAccountForSync(access,emsLink,selection.ems,rentalOnly||options.isServiceSession?.(session),eventGrant);
   const targetEventId=emsLink?.eventId||selection.ems.targetEventId;let snapshot=null;
-  if(targetEventId){const raw=owned(company,'ems',await native(session,company,'ems','/api/integrations/tagtog/events/'+targetEventId+'/snapshot',{signed:true}));check(Array.isArray(raw.registrations),502,'Snapshot peserta EMS tidak valid.');snapshot=emsSource(raw);}
+  if(targetEventId){const raw=owned(company,'ems',await native(session,company,'ems','/api/integrations/tagtog/events/'+targetEventId+'/snapshot',{signed:true}));check(Array.isArray(raw.registrations),502,'Snapshot peserta EMS tidak valid.');if(metadata && !emsLink)check(!raw.link,409,'Event EMS ini sudah terhubung ke proyek lain.');snapshot=emsSource(raw);}
   if(snapshot)check(snapshot.event?.id===targetEventId&&Array.isArray(snapshot.registrations)&&snapshot.registrations.length<=2000,502,'Snapshot EMS tidak valid atau terlalu besar.');
   pilot?.validateSnapshot(snapshot);
   const schedule=selection.schedule||(snapshot?{startAt:new Date(snapshot.event.startAt).toISOString(),endAt:new Date(snapshot.event.endAt).toISOString(),timezone:snapshot.event.timezone}:null);check(schedule,400,'Tentukan tanggal, jam, dan zona waktu event terlebih dahulu.');
@@ -221,17 +233,28 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
  }
  async function autoStatus(session,projectId){check(positive(projectId),400,'Pilih proyek PMS.');const c=await context(session);await source(session,c,projectId);return watchView(watches.get(watchKey(c.companyId,session.user.id,projectId)));}
  async function autoCheck(session,projectId){const c=await context(session);check(positive(projectId),400,'Pilih proyek PMS.');const watch=watches.get(watchKey(c.companyId,session.user.id,projectId));check(watch?.enabled,409,'Aktifkan sinkron otomatis untuk proyek ini terlebih dahulu.');await autoTick(watch);return watchView(watch);}
- async function crmContext(session,clientId,eventId){
+ async function crmMetadata(session,c,eventId,requireSync){
+  if(options.allowedCrmEventIds)check(options.allowedCrmEventIds.includes(eventId),403,'Event CRM ini belum diaktifkan untuk sinkronisasi peserta.');
+  const metadata=owned(c,'crm',await native(session,c,'crm','/api/integrations/tagtog/events/'+eventId+'/context'));
+  check(metadata.eventId===eventId&&typeof metadata.linked==='boolean',502,'Metadata hubungan CRM tidak valid.');
+  if(requireSync)check(metadata.canSync===true || (pilot && metadata.canSync===undefined),
+   403,'Sinkronisasi memerlukan Admin CRM atau PIC yang ditugaskan untuk event ini.');
+  if(metadata.linked)check(positive(metadata.pmsProjectId)&&positive(metadata.emsEventId)&&
+   String(metadata.pmsDatasetId).toLowerCase()===c.apps.pms.datasetId.toLowerCase()&&
+   String(metadata.emsDatasetId).toLowerCase()===c.apps.ems.datasetId.toLowerCase(),502,'Sumber hubungan CRM berada di namespace lain.');
+  return metadata;
+ }
+ async function crmContext(session,clientId,eventId,requireSync=false){
   const c=await context(session);check(typeof clientId==='string'&&clientId===c.apps.crm.clientId,403,'Tautan CRM berasal dari company lain. Buka kembali dari CRM kantor Anda.');check(eventId===null||positive(eventId),400,'Pilih event CRM yang valid.');
+  if(requireSync)check(positive(eventId)&&!options.isServiceSession?.(session),403,'Pilih event CRM dengan akun kantor pribadi.');
   pilot?.permitCrmEntry({clientId,eventId});
   const result={companyId:c.companyId,clientId,eventId,event:null,projectId:null,returnUrl:c.apps.crm.frontendUrl+'/dashboard/events'+(eventId?'?eventId='+eventId:'')};
   if(eventId){
-   const metadata=owned(c,'crm',await native(session,c,'crm','/api/integrations/tagtog/events/'+eventId+'/context'));
-   check(metadata.eventId===eventId&&typeof metadata.linked==='boolean',502,'Metadata hubungan CRM tidak valid.');
+   const metadata=await crmMetadata(session,c,eventId,requireSync);
+   if(requireSync)result.canBindSource=metadata.canBindSource===true;
    const events=await native(session,c,'crm','/api/events');check(Array.isArray(events),502,'Daftar event CRM tidak valid.');const event=events.find(e=>e.id===eventId);check(event,404,'Event CRM tidak ditemukan dalam akses kantor ini.');pilot?.validateCrmEvent(event);result.event={id:event.id,name:event.name};
    if(metadata.linked){
     pilot?.permitProject(metadata.pmsProjectId);
-    check(positive(metadata.pmsProjectId)&&positive(metadata.emsEventId)&&String(metadata.pmsDatasetId).toLowerCase()===c.apps.pms.datasetId.toLowerCase()&&String(metadata.emsDatasetId).toLowerCase()===c.apps.ems.datasetId.toLowerCase(),502,'Sumber hubungan CRM berada di namespace lain.');
     const project=await source(session,c,metadata.pmsProjectId),link=await readLink(session,c,'crm',project.id),ems=await readLink(session,c,'ems',project.id);
     pilot?.validateLinks(project,ems,link);
     check(link?.eventId===eventId&&ems?.eventId===metadata.emsEventId,409,'Hubungan tiga aplikasi berbeda. Periksa kembali sebelum sinkron.');
@@ -241,6 +264,46 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
   }
   pilot?.validateCrmContext(result);
   await assertCompany(session,c);return result;
+ }
+ async function crmSources(session,clientId,eventId){
+  const entry=await crmContext(session,clientId,eventId,true),c=await context(session);
+  check(c.companyId===entry.companyId,403,'Kantor aktif sudah berubah.');
+  const result={companyId:c.companyId,eventId,eventName:entry.event.name,linked:entry.projectId!==null,sources:[]};
+  const projectsToCheck=entry.projectId?[await source(session,c,entry.projectId)]:await projects(session);
+  const access=await native(session,c,'ems','/api/my-access');
+  const events=await native(session,c,'ems','/api/events');
+  check(Array.isArray(events),502,'Daftar event EMS tidak valid.');
+  const boundElsewhere=new Set(projectsToCheck.filter(p=>p.links?.crm?.eventId && p.links.crm.eventId!==eventId).map(p=>p.links.ems?.eventId));
+  async function forProject(project){
+   if(project.links?.crm?.eventId && project.links.crm.eventId!==eventId)return [];
+   try{
+    const ems=await readLink(session,c,'ems',project.id);
+    const crm=await readLink(session,c,'crm',project.id);
+    if(crm && crm.eventId!==eventId || Boolean(crm)!==result.linked)return [];
+    if(project.links && (!ems || !crm || ems.eventId!==project.links.ems?.eventId || crm.eventId!==project.links.crm?.eventId ||
+      c.apps.ems.datasetId.toLowerCase()!==String(project.links.ems.datasetId).toLowerCase() ||
+      c.apps.crm.datasetId.toLowerCase()!==String(project.links.crm.datasetId).toLowerCase()))return [];
+    if(pilot)pilot.validateLinks(project,ems,crm);
+    if(!ems && !entry.canBindSource && !pilot)return [];
+    const candidates=events.filter(e=>positive(e.id)&&typeof e.name==='string'&&(!ems||e.id===ems.eventId)&&
+      (!pilot||e.id===pilot.emsEventId)&&!boundElsewhere.has(e.id));
+    if(!candidates.length)return [];
+    const grant=await eventSyncGrant(session,c,access,project.id,ems?.eventId,!pilot);
+    const clientAccountId=emsAccountForSync(access,ems,{targetEventId:candidates[0].id},false,grant);
+    return candidates.map(e=>({projectId:project.id,projectName:project.name,eventId:e.id,name:e.name,
+      clientAccountId,crmClientCompanyId:crm?.crmClientCompanyId??null}));
+   }catch(error){
+    if(error instanceof SyncError && [403,404].includes(error.status))return [];
+    throw error;
+   }
+  }
+  // A project can be visible in PMS without access to its linked data in the other applications.
+  for(let offset=0;offset<projectsToCheck.length;offset+=4){
+   const rows=await Promise.all(projectsToCheck.slice(offset,offset+4).map(forProject));
+   for(const group of rows)result.sources.push(...group);
+  }
+  await assertCompany(session,c);
+  return result;
  }
  async function backgroundDefinition(session,projectId){
   check(positive(projectId),400,'Pilih proyek PMS yang valid.');const c=await context(session),p=await source(session,c,projectId);check(p.links,409,'Simpan hubungan ketiga aplikasi sebelum mengaktifkan worker.');
@@ -261,6 +324,6 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
   const p=await preview(session,input);check(!guard||guard(),409,'Worker sudah dihentikan.');const queued=await apply(session,p.previewToken,guard);await queues.get(c.companyId);const job=store.get(c.companyId,session.user.id,queued.id);
   if(job.status!=='SUCCEEDED'){const error=new SyncError(job.errorCode||500,job.message,{code:job.reasonCode},{retryable:job.retryable,retryAfterMs:job.retryAfterMs});error.jobId=job.id;throw error;}return{kind:'SUCCEEDED',jobId:job.id,counts:job.result?.crm?.counts};
  }
- return{async projectForSync(session,id){check(positive(id),400,'Pilih proyek PMS.');const c=await context(session);return source(session,c,id);},classificationPreview,classificationApply,backgroundDefinition,enrollBackground,backgroundRun,crmContext,available(companyId){return !!settings?.companies.some(c=>c.companyId===companyId);},projects,choices,customers,preview,apply,auto,autoStatus,autoCheck,close(){for(const w of watches.values()){w.enabled=false;clearInterval(w.timer);}watches.clear();plans.clear();},async jobs(session){const c=await context(session);return store.list(c.companyId,session.user.id);},async job(session,id){check(uuid(id),400,'ID proses tidak valid.');const c=await context(session);return store.get(c.companyId,session.user.id,id);},async waitForIdle(){await Promise.allSettled([...queues.values()]);}};
+ return{async projectForSync(session,id){check(positive(id),400,'Pilih proyek PMS.');const c=await context(session);return source(session,c,id);},classificationPreview,classificationApply,backgroundDefinition,enrollBackground,backgroundRun,crmContext,crmSources,available(companyId){return !!settings?.companies.some(c=>c.companyId===companyId);},projects,choices,customers,preview,apply,auto,autoStatus,autoCheck,close(){for(const w of watches.values()){w.enabled=false;clearInterval(w.timer);}watches.clear();plans.clear();},async jobs(session){const c=await context(session);return store.list(c.companyId,session.user.id);},async job(session,id){check(uuid(id),400,'ID proses tidak valid.');const c=await context(session);return store.get(c.companyId,session.user.id,id);},async waitForIdle(){await Promise.allSettled([...queues.values()]);}};
 }
 module.exports={OWNER,SyncError,settingsFor,runtimeEnvironment,createDataSync,normalizeInput,canonical,sha,validRegisteredAt,registrationBusinessSnapshot};

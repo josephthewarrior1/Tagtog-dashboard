@@ -12,11 +12,15 @@
   <main>
     <p id="destination" hidden></p>
     <form id="source">
-      <label id="project-field" hidden>Proyek PMS <select id="project"></select></label>
-      <label>Event EMS <select id="ems" required disabled><option value="">Memuat event…</option></select></label>
+      <label id="source-picker">Event EMS <select id="ems" required disabled><option value="">Memuat event…</option></select></label>
+      <div id="linked-source" hidden>
+        <span>Sumber EMS yang terhubung</span>
+        <strong id="source-name"></strong>
+      </div>
       <button id="preview" disabled type="submit">Preview peserta</button>
     </form>
     <p id="notice" role="status" aria-live="polite">Memuat pilihan event EMS…</p>
+    <button id="retry-sources" class="secondary" type="button" hidden>Muat ulang pilihan event</button>
     <section id="review" hidden aria-labelledby="review-heading">
       <h2 id="review-heading" tabindex="-1">Pratinjau peserta</h2>
       <p id="counts"></p>

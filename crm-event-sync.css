@@ -2,7 +2,7 @@
 [hidden] { display: none !important; }
 :root { color-scheme: light; font: 15px/1.5 system-ui, sans-serif; color: #17263b; background: #fff; }
 body { margin: 0; }
-main { padding: 4px 2px 18px; }
+main { padding: 16px 24px 20px; }
 form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
 label { display: grid; gap: 6px; flex: 1 1 210px; min-width: 0; font-weight: 600; }
 select, button { font: inherit; border-radius: 7px; min-height: 40px; }
@@ -14,6 +14,9 @@ button:disabled { cursor: default; color: #556377; border-color: #d2dae5; backgr
 .secondary { background: white; color: #124ca8; margin: 10px 0; }
 .secondary:hover:enabled { background: #eef5ff; }
 #destination { margin: 0 0 16px; color: #46576c; overflow-wrap: anywhere; }
+#linked-source { display: grid; gap: 6px; flex: 1 1 210px; min-width: 0; }
+#linked-source span { color: #46576c; font-size: 14px; }
+#source-name { overflow-wrap: anywhere; }
 #notice { color: #41536a; margin: 12px 0; }
 #notice:empty { margin: 0; }
 #notice[data-kind="error"] { color: #a12829; }
@@ -28,4 +31,4 @@ th { position: sticky; top: 0; background: #f1f5fa; color: #42536a; }
 td { border-top: 1px solid #e1e7ef; }
 #conflicts p { color: #7e420d; }
 #apply { margin-top: 14px; }
-@media (max-width: 450px) { form { display: grid; align-items: stretch; } button { width: 100%; } th, td { padding: 6px; } }
+@media (max-width: 450px) { main { padding: 16px; } form { display: grid; align-items: stretch; } button { width: 100%; } th, td { padding: 6px; } }

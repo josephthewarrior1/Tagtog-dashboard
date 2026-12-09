@@ -5,7 +5,7 @@ const crypto=require('node:crypto');
 const http=require('node:http');
 const {test}=require('node:test');
 const {createDataSync, normalizeInput, SyncError}=require('../company-sync.cjs');
-const {manualSyncPilot}=require('../manual-sync-pilot.cjs');
+const {manualSyncPilot,assignedEventSync}=require('../manual-sync-pilot.cjs');
 const {createPortalServer}=require('../server.cjs');
 
 const companyId=1,actorId=47,projectId=101,emsEventId=501,crmEventId=601,registrationId=701;
@@ -57,6 +57,27 @@ test('pilot pins private clone origins without changing any public launcher regi
   }
 });
 
+test('assigned mode keeps clone-only endpoints and rejects QA-only, mixed or unknown configuration',()=>{
+  const base=configuration(true),applications=base.manualSyncPilot.applications;
+  delete base.manualSyncPilot;
+  const config={...base,assignedEventSync:{enabled:true,companyId,applications}};
+  assert.equal(assignedEventSync(config).settings.companies[0].apps.ems.apiUrl,'http://127.0.0.1:19848');
+  for(const change of [
+    c=>{c.assignedEventSync.expiresAt='2026-12-09T12:00:00Z';},
+    c=>{c.assignedEventSync.actorId=actorId;},
+    c=>{c.assignedEventSync.allowedCrmEventIds=[];},
+    c=>{c.assignedEventSync.allowedCrmEventIds=[1,1];},
+    c=>{c.assignedEventSync.allowedCrmEventIds=[0,'26'];},
+    c=>{c.manualSyncPilot=configuration(true).manualSyncPilot;},
+    c=>{c.dataSync={};},c=>{c.backgroundSync={};},
+    c=>{c.assignedEventSync.applications.ems.apiUrl='https://ems.fixture.test';},
+    c=>{c.assignedEventSync.applications.crm.connectorSecret=c.assignedEventSync.applications.ems.connectorSecret;}
+  ]){
+    const candidate=structuredClone(config);change(candidate);
+    assert.throws(()=>assignedEventSync(candidate));
+  }
+});
+
 test('a second synthetic actor stays pinned to the same office and exact fixture',()=>{
   const config=configuration(true);
   config.manualSyncPilot.testerActorId=48;
@@ -100,16 +121,18 @@ test('direct requests are permitted for the exact live human, route, project and
   }
 });
 
-function syntheticBridge(){
+function syntheticBridge(assigned=false,fixtureIds={}){
+  const {projectId=101,emsEventId=501,crmEventId=601}=fixtureIds;
   const pilot=manualSyncPilot(configuration(true),()=>now),apps=pilot.settings.companies[0].apps;
   const state={attendance:'ABSENT',checkedInAt:null,registrations:[{registrationId,fullName:'Synthetic Pilot',email,
-    status:'CONFIRMED',registeredAt:'2026-12-08T10:00:00.123456Z'}],emsEvent:event,crmEvents:[{id:crmEventId,name:'Synthetic CRM',syncDestination:'participant'},
+    status:'CONFIRMED',registeredAt:'2026-12-08T10:00:00.123456Z'}],emsEvent:{...event,id:emsEventId},crmEvents:[{id:crmEventId,name:'Synthetic CRM',syncDestination:'participant'},
     {id:crmEventId+1,name:'Unrelated CRM',syncDestination:'COMPANY'}],emsLink:null,crmLink:null,crmRows:new Map(),requests:[],
     access:{scope:'WORKSPACE',canSyncCrm:true},attendanceIncluded:true,project:{id:projectId,name:'Synthetic PMS',sourceHash:'b'.repeat(64),links:null}};
   const owned=(app,body)=>({companyId,datasetId:apps[app].datasetId,...body});
   const response=value=>Response.json(value);
   const bridge=createDataSync({
-    settings:pilot.settings,catalog:pilot.catalog,pilot,iamOrigin:'http://127.0.0.1:19821',
+    settings:pilot.settings,catalog:pilot.catalog,pilot:assigned?null:pilot,crmEventOnly:assigned,
+    allowedCrmEventIds:fixtureIds.allowedCrmEventIds,iamOrigin:'http://127.0.0.1:19821',
     assertAccess:async session=>{
       if(!pilot.isActor(session.user,session.passwordAuthenticated))throw new SyncError(403,'Pilot actor required.');
       return companyId;
@@ -127,7 +150,9 @@ function syntheticBridge(){
         const signature=crypto.createHmac('sha256',apps[app].connectorSecret).update(`${timestamp}\n${method}\n${pathname}\n${digest}`).digest('hex');
         assert.equal(headers['X-Tagtog-Connector-Signature'],signature);
       }
+      if(app==='pms'&&pathname==='/api/integrations/tagtog/projects')return response([state.project,...(state.extraProjects||[])].map(p=>owned('pms',p)));
       if(pathname===`/api/integrations/tagtog/projects/${projectId}`)return response(owned(app,state.project));
+      if(app==='ems' && pathname===`/api/integrations/tagtog/projects/${projectId+1}/link`)return Response.json({message:'Not assigned'},{status:403});
       if(pathname.endsWith('/link'))return response(app==='ems'?state.emsLink:state.crmLink);
       if(pathname.endsWith('/links')){
         assert.equal(app,'pms');
@@ -162,6 +187,7 @@ function syntheticBridge(){
         return response(result);
       }
       if(pathname.endsWith(`/events/${crmEventId}/context`))return response(owned(app,{eventId:crmEventId,linked:!!state.crmLink,
+        ...(assigned?{canSync:true,canBindSource:false}:{}),
         ...(state.crmLink?{pmsProjectId:projectId,emsEventId,pmsDatasetId:apps.pms.datasetId,emsDatasetId:apps.ems.datasetId}:{}),
         ...state.contextOverride}));
       assert.fail('Unexpected synthetic route '+pathname);
@@ -169,6 +195,72 @@ function syntheticBridge(){
   });
   return {pilot,bridge,state,session:{user:human,passwordAuthenticated:true}};
 }
+
+test('assigned PIC can choose a permitted PMS/EMS pair on an unlinked CRM event, preview and repeat without duplicates',async()=>{
+  const projectId=102,emsEventId=502,crmEventId=602;
+  const {bridge,state,session,pilot}=syntheticBridge(true,{projectId,emsEventId,crmEventId});
+  const app=pilot.settings.companies[0].apps.ems;
+  const source={projectId,projectName:state.project.name,eventId:emsEventId,name:event.name,clientAccountId:null,crmClientCompanyId:null};
+  const input={projectId,ems:{targetEventId:emsEventId},crm:{targetEventId:crmEventId},contactLinks:[],crmEntry:{clientId:'crm-clone',eventId:crmEventId}};
+  state.emsLink={companyId,datasetId:app.datasetId,eventId:emsEventId,version:1,clientAccountId:null,managed:false};
+  state.access.canSyncCrm=false;
+  state.extraProjects=[{...state.project,id:projectId+1,name:'Invisible source'}];
+  assert.deepEqual((await bridge.crmSources(session,'crm-clone',crmEventId)).sources,[]);
+  state.eventGrant={scope:'EVENT',sourceProjectId:projectId,eventId:emsEventId,canSyncCrm:true};
+  const list=await bridge.crmSources(session,'crm-clone',crmEventId);
+  assert.deepEqual(list,{companyId,eventId:crmEventId,eventName:'Synthetic CRM',linked:false,sources:[source]});
+  assert(!state.requests.some(r=>r.pathname.endsWith('/snapshot')||r.pathname.endsWith('/ensure')||r.pathname.endsWith('/apply')));
+  for(let i=0;i<2;i++){
+    const preview=await bridge.preview(session,input);
+    assert.equal(preview.ems.participants[0].name,'Synthetic Pilot');
+    const job=await bridge.apply(session,preview.previewToken);
+    await bridge.waitForIdle();
+    assert.equal((await bridge.job(session,job.id)).status,'SUCCEEDED');
+    const linked=await bridge.crmSources(session,'crm-clone',crmEventId);
+    assert.equal(linked.linked,true);
+    assert.deepEqual(linked.sources,[source]);
+  }
+  assert.equal(state.crmRows.size,1);
+  await assert.rejects(bridge.preview(session,selected),e=>e.status===403);
+  await assert.rejects(bridge.preview(session,{...input,ems:{targetEventId:emsEventId+1}}),e=>e.status===409);
+  for(const remove of ['crm','ems']){
+    const preview=await bridge.preview(session,input);
+    if(remove==='crm')state.contextOverride={canSync:false};else state.eventGrant=null;
+    state.requests.length=0;
+    const job=await bridge.apply(session,preview.previewToken);
+    await bridge.waitForIdle();
+    assert.equal((await bridge.job(session,job.id)).errorCode,403);
+    assert(!state.requests.some(r=>r.pathname.endsWith('/ensure')||r.pathname.endsWith('/apply')||r.pathname.endsWith('/snapshot')));
+    state.contextOverride={};
+  }
+});
+
+test('only a CRM administrator with native EMS permission can initiate a new PMS-to-EMS binding',async()=>{
+  const {bridge,state,session}=syntheticBridge(true);
+  const input={...selected,crmEntry:{clientId:'crm-clone',eventId:crmEventId}};
+  assert.deepEqual((await bridge.crmSources(session,'crm-clone',crmEventId)).sources,[]);
+  await assert.rejects(bridge.preview(session,input),e=>e.status===403);
+  state.contextOverride={canBindSource:true};
+  state.access.canSyncCrm=false;
+  assert.deepEqual((await bridge.crmSources(session,'crm-clone',crmEventId)).sources,[]);
+  await assert.rejects(bridge.preview(session,input),e=>e.status===403);
+  state.access.canSyncCrm=true;
+  assert.deepEqual((await bridge.crmSources(session,'crm-clone',crmEventId)).sources.map(e=>e.eventId),[emsEventId,emsEventId+1]);
+  assert.equal((await bridge.preview(session,input)).ems.participants.length,1);
+  state.contextOverride={canSync:false,canBindSource:true};
+  await assert.rejects(bridge.crmSources(session,'crm-clone',crmEventId),e=>e.status===403);
+  await assert.rejects(bridge.preview(session,input),e=>e.status===403);
+});
+
+test('a restricted CRM-event rollout rejects every other event before source discovery or preview',async()=>{
+  const {bridge,state,session}=syntheticBridge(true,{allowedCrmEventIds:[crmEventId+1]});
+  for(const operation of [
+    ()=>bridge.crmContext(session,'crm-clone',crmEventId,true),
+    ()=>bridge.crmSources(session,'crm-clone',crmEventId),
+    ()=>bridge.preview(session,{...selected,crmEntry:{clientId:'crm-clone',eventId:crmEventId}})
+  ])await assert.rejects(operation(),e=>e.status===403);
+  assert.deepEqual(state.requests,[]);
+});
 
 test('manual pilot synchronizes one synthetic draft and one existing CRM participant event, then updates the same attendance row',async()=>{
   const {bridge,state,session}=syntheticBridge();
@@ -263,13 +355,17 @@ test('different rows, roles, linked targets and native context fail before the n
   assert(!state.requests.some(request=>request.pathname.endsWith('/ensure')||request.pathname.endsWith('/apply')));
 });
 
-test('actual Portal HTTP keeps launcher paths intact and protects pilot writes with matching human, Origin and CSRF',async t=>{
+for(const assigned of [false,true])test(assigned
+  ?'assigned-event Portal permits only native CRM-event manual routes and requires a real human session'
+  :'actual Portal HTTP keeps launcher paths intact and protects pilot writes with matching human, Origin and CSRF',async t=>{
   const config=configuration(true),origin=config.portalOrigin;
   config.manualSyncPilot.expiresAt=new Date(Date.now()+3600000).toISOString();
   const [pms,ems,crm]=config.applicationCatalog;
   const pilotEmail='operator@fixture.example.test',outsiderEmail='outsider@fixture.example.test';
   const nativeCalls=[];
-  const server=createPortalServer({companyId,portalOrigin:origin,manualSyncPilot:config.manualSyncPilot,
+  let nativeCanSync=true;
+  const scopedConfig={enabled:true,companyId,applications:config.manualSyncPilot.applications,allowedCrmEventIds:[crmEventId]};
+  const server=createPortalServer({companyId,portalOrigin:origin,...(assigned?{assignedEventSync:scopedConfig}:{manualSyncPilot:config.manualSyncPilot}),
     ssoClientId:pms.clientId,pmsFrontendUrl:pms.frontendUrl,pmsCallbackUri:pms.callbackUri,
     crmEnabled:true,crmSsoClientId:crm.clientId,crmFrontendUrl:crm.frontendUrl,crmBaseUrl:crm.frontendUrl,crmCallbackUri:crm.callbackUri,
     emsEnabled:true,emsSsoClientId:ems.clientId,emsFrontendUrl:ems.frontendUrl,emsBaseUrl:ems.frontendUrl,emsCallbackUri:ems.callbackUri,
@@ -288,7 +384,7 @@ test('actual Portal HTTP keeps launcher paths intact and protects pilot writes w
       if(upstream==='http://127.0.0.1:19842'){
         if(route==='/api/tagtog/exchange')return data({token:'crm-test-native-token'.repeat(2)});
         if(route===`/api/integrations/tagtog/events/${crmEventId}/context`)return data({
-          eventId:crmEventId,linked:false,companyId,datasetId:config.manualSyncPilot.applications.crm.datasetId
+          eventId:crmEventId,linked:false,companyId,datasetId:config.manualSyncPilot.applications.crm.datasetId,...(assigned?{canSync:nativeCanSync,canBindSource:false}:{})
         });
         if(route==='/api/events')return data([{id:crmEventId,name:'Synthetic CRM',syncDestination:'PARTICIPANT'}]);
       }
@@ -324,6 +420,23 @@ test('actual Portal HTTP keeps launcher paths intact and protects pilot writes w
   }
   assert.equal((await request('/api/data-sync/projects')).status,401);
   const actor=await login(pilotEmail),other=await login(outsiderEmail);
+  if(assigned){
+    assert.equal(actor.view.dataSync.available,false);
+    assert.equal((await request('/integrations',{headers:actor.headers})).headers.location,'/');
+    for(const route of ['/projects','/options?projectId=101','/jobs','/auto','/background','/customers?search=a'])
+      assert.equal((await request('/api/data-sync'+route,{headers:actor.headers})).status,404);
+    for(const route of ['/auto/check','/background','/classification/apply'])
+      assert.equal((await request('/api/data-sync'+route,{method:'POST',headers:actor.headers,body:'{}'})).status,404);
+    const entry='/integrations/crm-event?crmClientId=crm-clone&crmEventId='+crmEventId;
+    assert.equal((await request(entry)).status,401);
+    assert.equal((await request(entry,{headers:actor.headers})).status,200);
+    assert.equal((await request(entry.replace(/601$/,'602'),{headers:actor.headers})).status,403);
+    nativeCanSync=false;
+    assert.equal((await request(entry,{headers:other.headers})).status,403);
+    assert.equal((await request('/api/data-sync/preview',{method:'POST',headers:actor.headers,body:JSON.stringify(selected)})).status,403);
+    assert.equal((await request('/api/data-sync/preview',{method:'POST',headers:{...actor.headers,Origin:'https://other.invalid'},body:'{}'})).status,403);
+    return;
+  }
   assert.equal(actor.view.dataSync.available,true);
   assert.equal(other.view.dataSync.available,false);
   assert.deepEqual(actor.view.apps,other.view.apps);

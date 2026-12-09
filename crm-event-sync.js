@@ -5,7 +5,7 @@ const params = new URLSearchParams(location.search);
 const clientId = params.get('crmClientId');
 const crmEventId = Number(params.get('crmEventId'));
 const parentOrigin = document.querySelector('meta[name="crm-parent-origin"]').content;
-const state = { session: null, options: null, preview: null, rows: [], shown: 0, busy: false, jobId: null };
+const state = { session: null, sources: [], source: null, linked: false, preview: null, rows: [], shown: 0, busy: false, jobId: null };
 const contactLinks = new Map();
 let expiryTimer;
 
@@ -17,9 +17,8 @@ function signal(type, extra = {}) {
   if (parent !== window) parent.postMessage({ type: 'tagtog.crm-event-sync.' + type, crmEventId, ...extra }, parentOrigin);
 }
 function controls() {
-  el('project').disabled = state.busy || !!state.jobId;
-  el('ems').disabled = !state.options || state.busy || !!state.jobId;
-  el('preview').disabled = el('ems').disabled || !el('ems').value;
+  el('ems').disabled = state.linked || !state.sources.length || state.busy || !!state.jobId;
+  el('preview').disabled = !state.source || state.busy || !!state.jobId;
   el('apply').disabled = state.busy || !!state.jobId || !state.preview?.canApply ||
     !(Date.parse(state.preview.expiresAt) > Date.now());
 }
@@ -46,48 +45,59 @@ async function api(path, body) {
 function checkCompany(result) {
   if (result.companyId !== state.session.user.company.id) throw new Error('Kantor aktif berubah. Buka kembali event dari CRM.');
 }
-async function loadOptions(projectId) {
-  state.options = null;
-  contactLinks.clear();
-  resetPreview();
-  el('ems').replaceChildren(new Option('Pilih event EMS', ''));
-  if (!projectId) { message('Pilih proyek PMS untuk memuat event EMS.'); return; }
-  const options = await api('/api/data-sync/options?projectId=' + encodeURIComponent(projectId));
-  checkCompany(options);
-  const allowedCrm = options.crmLink ? Number(options.crmLink.eventId) === crmEventId :
-    options.crmEvents.some(event => Number(event.id) === crmEventId);
-  if (Number(options.project.id) !== Number(projectId) || !allowedCrm) throw new Error('Proyek ini tidak dapat digunakan dengan event CRM tersebut.');
-  const writable = options.emsScope === 'WORKSPACE' ? options.emsCanSyncCrm :
-    options.emsAccount?.writable && options.emsAccount.memberRole === 'CLIENT_ADMIN';
-  if (!writable) throw new Error('Akun ini belum memiliki izin untuk menarik peserta dari EMS pada proyek ini.');
-  const events = options.emsEvents.filter(event => !options.emsLink || Number(event.id) === Number(options.emsLink.eventId));
-  for (const event of events) el('ems').add(new Option(event.name || 'Event EMS #' + event.id, event.id));
-  if (options.emsLink && events.length) el('ems').value = String(options.emsLink.eventId);
-  state.options = options;
-  message(events.length ? '' : 'Belum ada event EMS yang tersedia untuk proyek ini.');
+function showLinkedSource() {
+  el('source-picker').hidden = state.linked;
+  el('linked-source').hidden = !state.linked;
+  el('source-name').textContent = state.source?.name || 'Sumber belum tersedia';
+}
+function showSources(result) {
+  checkCompany(result);
+  if (result.eventId !== crmEventId || !Array.isArray(result.sources) || typeof result.linked !== 'boolean'
+      || (result.linked && result.sources.length > 1)) throw new Error('Sumber peserta belum dapat dicocokkan dengan event CRM ini.');
+  const ids = new Set();
+  const names = new Map();
+  for (const item of result.sources) {
+    const key = item.projectId + '/' + item.eventId;
+    if (typeof item.name !== 'string' || !item.name.trim() || !Number.isSafeInteger(item.eventId) || item.eventId < 1 ||
+        !Number.isSafeInteger(item.projectId) || item.projectId < 1 || ids.has(key)) throw new Error('Pilihan event EMS belum valid. Muat ulang pilihan event.');
+    ids.add(key);
+    names.set(item.name, (names.get(item.name) || 0) + 1);
+  }
+  state.sources = result.sources;
+  state.linked = result.linked;
+  state.source = state.linked ? state.sources[0] || null : null;
+  el('destination').textContent = 'Event CRM tujuan · ' + (result.eventName || '#' + crmEventId);
+  el('destination').hidden = false;
+  const labels = state.sources.map(item => names.get(item.name) > 1 ? item.name + ' · ' + (item.projectName || 'Proyek PMS #' + item.projectId) : item.name);
+  const seen = new Set(), duplicates = new Set();
+  for (const label of labels) {
+    if (seen.has(label)) duplicates.add(label);
+    seen.add(label);
+  }
+  for (const [index, item] of state.sources.entries()) {
+    const base = labels[index];
+    const label = duplicates.has(base) ? base + ' (EMS #' + item.eventId + ', PMS #' + item.projectId + ')' : base;
+    el('ems').add(new Option(label, item.projectId + '/' + item.eventId));
+  }
+  showLinkedSource();
+  if (state.sources.length) message('');
+  else {
+    message(state.linked ? 'Sumber EMS untuk event ini belum tersedia bagi akunmu. Minta admin kantor memeriksa izin sync pada event EMS yang terhubung.' :
+      'Belum ada event EMS yang bisa kamu pilih. Minta admin kantor memeriksa izin sync dan hubungan proyek PMS dengan event EMS.');
+    el('retry-sources').hidden = false;
+  }
 }
 async function start() {
-  state.busy = true;
+  state.busy = true; state.sources = []; state.source = null; state.linked = false;
+  contactLinks.clear(); resetPreview(); showLinkedSource();
+  el('retry-sources').hidden = true;
+  el('ems').replaceChildren(new Option('Pilih event EMS', ''));
+  message('Memuat pilihan event EMS…');
   try {
     state.session = await api('/api/session');
     const query = new URLSearchParams({ crmClientId: clientId, crmEventId: String(crmEventId) });
-    const entry = await api('/api/data-sync/crm-context?' + query);
-    checkCompany(entry);
-    if (entry.clientId !== clientId || Number(entry.eventId) !== crmEventId) throw new Error('Event CRM berubah. Buka kembali menu sync dari event tujuan.');
-    el('destination').textContent = 'Event CRM tujuan · ' + (entry.event?.name || '#' + crmEventId);
-    el('destination').hidden = false;
-    if (entry.projectId) await loadOptions(entry.projectId);
-    else {
-      const projects = await api('/api/data-sync/projects');
-      el('project').replaceChildren(new Option('Pilih proyek PMS', ''));
-      for (const project of projects) {
-        if (!project.links?.crm?.eventId || Number(project.links.crm.eventId) === crmEventId)
-          el('project').add(new Option(project.name || 'Proyek #' + project.id, project.id));
-      }
-      el('project-field').hidden = false;
-      message('Pilih proyek PMS yang terhubung ke event ini.');
-    }
-  } catch (err) { message(err.message, 'error'); }
+    showSources(await api('/api/data-sync/crm-sources?' + query));
+  } catch (err) { message(err.message, 'error'); el('retry-sources').hidden = false; }
   finally { state.busy = false; controls(); }
 }
 function addRows() {
@@ -115,7 +125,7 @@ function renderReview(result) {
   el('participants').replaceChildren();
   addRows();
   const counts = countText(result.crm.counts);
-  el('counts').textContent = state.rows.length + ' peserta' + (counts ? ' · ' + counts : '');
+  el('counts').textContent = state.rows.length + ' peserta dari ' + state.source.name + (counts ? ' · ' + counts : '');
   el('conflicts').replaceChildren();
   for (const conflict of result.crm.conflicts || []) {
     const p = document.createElement('p'); p.textContent = conflict.message || 'Periksa data peserta ini.'; el('conflicts').append(p);
@@ -139,29 +149,28 @@ function renderReview(result) {
   el('review').hidden = false;
   el('review-heading').focus();
 }
-el('project').onchange = async () => {
-  state.busy = true; controls();
-  try { await loadOptions(el('project').value); }
-  catch (err) { message(err.message, 'error'); }
-  finally { state.busy = false; controls(); }
+el('retry-sources').onclick = start;
+el('ems').onchange = () => {
+  if (state.linked) return;
+  state.source = state.sources.find(item => item.projectId + '/' + item.eventId === el('ems').value) || null;
+  contactLinks.clear(); resetPreview(); message('');
 };
-el('ems').onchange = () => { contactLinks.clear(); resetPreview(); message(''); };
 el('more').onclick = addRows;
 el('source').onsubmit = async event => {
   event.preventDefault();
-  if (state.busy || state.jobId || !el('ems').value) return;
+  if (state.busy || state.jobId || !state.source) return;
   state.busy = true; resetPreview(); message('Memeriksa peserta EMS…');
-  const opts = state.options, target = Number(el('ems').value);
+  const source = state.source;
   try {
     const result = await api('/api/data-sync/preview', {
-      projectId: opts.project.id, crmEntry: { clientId, eventId: crmEventId },
-      ems: { targetEventId: target, clientAccountId: opts.emsScope === 'WORKSPACE' ? null : opts.emsAccount.id },
-      crm: { targetEventId: crmEventId, clientCompanyId: opts.crmLink?.crmClientCompanyId || null },
+      projectId: source.projectId, crmEntry: { clientId, eventId: crmEventId },
+      ems: { targetEventId: source.eventId, clientAccountId: source.clientAccountId ?? null },
+      crm: { targetEventId: crmEventId, clientCompanyId: source.crmClientCompanyId ?? null },
       contactLinks: Array.from(contactLinks, ([sourcePersonKey, contactId]) => ({ sourcePersonKey, contactId }))
     });
     checkCompany(result);
-    if (Number(result.crm.eventId) !== crmEventId || Number(result.ems.eventId) !== target ||
-        Number(result.project.id) !== Number(opts.project.id) || !Array.isArray(result.ems.participants) ||
+    if (Number(result.crm.eventId) !== crmEventId || Number(result.ems.eventId) !== source.eventId ||
+        Number(result.project.id) !== source.projectId || !Array.isArray(result.ems.participants) ||
         result.ems.registrationCount !== result.ems.participants.length) throw new Error('Daftar peserta belum bisa diverifikasi. Muat ulang event dan coba lagi.');
     state.preview = result; renderReview(result);
     message(result.canApply ? '' : 'Periksa data yang ditandai lalu ulangi pratinjau.');
@@ -179,8 +188,9 @@ async function watch(job) {
   }
   state.jobId = null;
   if (job.status !== 'SUCCEEDED') throw new Error(job.message || 'Sync belum selesai. Periksa ulang pratinjau.');
-  if (Number(job.result?.crm?.eventId) !== crmEventId || Number(job.result?.ems?.eventId) !== Number(el('ems').value) ||
-      Number(job.result?.pms?.projectId) !== Number(state.options.project.id)) throw new Error('Hasil sync belum dapat dicocokkan dengan event ini.');
+  if (Number(job.result?.crm?.eventId) !== crmEventId || Number(job.result?.ems?.eventId) !== state.source?.eventId ||
+      Number(job.result?.pms?.projectId) !== state.source?.projectId) throw new Error('Hasil sync belum dapat dicocokkan dengan event ini.');
+  state.linked = true; showLinkedSource();
   const summary = countText(job.result.crm.counts);
   message('Sync selesai.' + (summary ? ' ' + summary + '.' : ''), 'success');
   signal('completed');
