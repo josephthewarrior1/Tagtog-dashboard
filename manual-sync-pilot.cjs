@@ -55,10 +55,15 @@ function assignedEventSync(config){
   const input=config.assignedEventSync;
   if(input===undefined)return null;
   configured(record(input)&&input.enabled===true&&!config.manualSyncPilot&&!config.dataSync&&!config.backgroundSync&&
-    Object.keys(input).every(key=>['enabled','companyId','applications','allowedCrmEventIds'].includes(key)));
+    Object.keys(input).every(key=>['enabled','companyId','applications','allowedCrmEventIds','selfServiceSetup','setupCrmEventIds'].includes(key)));
   const ids=input.allowedCrmEventIds;
   configured(ids===undefined || Array.isArray(ids)&&ids.length>0&&ids.length<=100&&ids.every(positive)&&new Set(ids).size===ids.length);
-  return {...cloneRegistrations(config,input.companyId,input.applications),allowedCrmEventIds:ids&&Object.freeze([...ids])};
+  const setupIds=input.setupCrmEventIds;
+  configured((input.selfServiceSetup===undefined||input.selfServiceSetup===true)&&
+    (setupIds===undefined||input.selfServiceSetup===true&&Array.isArray(setupIds)&&setupIds.length>0&&setupIds.length<=100&&
+      setupIds.every(positive)&&new Set(setupIds).size===setupIds.length));
+  return {...cloneRegistrations(config,input.companyId,input.applications),allowedCrmEventIds:ids&&Object.freeze([...ids]),
+    selfServiceSetup:input.selfServiceSetup===true,setupCrmEventIds:setupIds&&Object.freeze([...setupIds])};
 }
 
 function manualSyncPilot(config,clock=Date.now){

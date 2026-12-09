@@ -374,7 +374,7 @@ function createPortalServer(options={}) {
   const isPilotActor=session=>syncPilot?.isActor(session.user,
     sessions.get(session.id)===session&&session.passwordAuthenticated===true&&!serviceAuth.isServiceSession(session));
   const backgroundStore=createBackgroundStore({directory:config.backgroundSync?.stateDirectory||null,companyIds:serviceAuth.companyIds()});
-  const dataSync=createDataSync({settings:privateSyncApps?.settings||config.dataSync||null,catalog:privateSyncApps?.catalog||config.applicationCatalog,pilot:syncPilot,crmEventOnly:!!assignedSync,allowedCrmEventIds:assignedSync?.allowedCrmEventIds,iamOrigin:config.iamBaseUrl,fetch:config.fetch,iam:(session,endpoint,options)=>iam(session,endpoint,options),ensureInstance:(companyId,app)=>ensureInstance(companyId,app,true),assertAccess:assertDataSyncAccess,isServiceSession:session=>serviceAuth.isServiceSession(session),backgroundManaged:(companyId,projectId)=>serviceAuth.available(companyId)&&backgroundStore.get(companyId,projectId)?.enabled===true});
+  const dataSync=createDataSync({settings:privateSyncApps?.settings||config.dataSync||null,catalog:privateSyncApps?.catalog||config.applicationCatalog,pilot:syncPilot,crmEventOnly:!!assignedSync,allowedCrmEventIds:assignedSync?.allowedCrmEventIds,selfServiceSetup:assignedSync?.selfServiceSetup,setupCrmEventIds:assignedSync?.setupCrmEventIds,iamOrigin:config.iamBaseUrl,fetch:config.fetch,iam:(session,endpoint,options)=>iam(session,endpoint,options),ensureInstance:(companyId,app)=>ensureInstance(companyId,app,true),assertAccess:assertDataSyncAccess,isServiceSession:session=>serviceAuth.isServiceSession(session),backgroundManaged:(companyId,projectId)=>serviceAuth.available(companyId)&&backgroundStore.get(companyId,projectId)?.enabled===true});
   const backgroundControl=createBackgroundControl({auth:serviceAuth,bridge:dataSync,store:backgroundStore,iam:(session,endpoint,options)=>iam(session,endpoint,options),assertAccess:assertDataSyncAccess});
   const backgroundAlerts=createBackgroundAlerts({store:backgroundStore,assertAccess:assertDataSyncAccess,available:companyId=>serviceAuth.available(companyId),isServiceSession:session=>serviceAuth.isServiceSession(session)});
   const backgroundWorker=createBackgroundWorker({store:backgroundStore,lockDirectory:config.backgroundSync?.stateDirectory||null,execute:async(row,guard)=>dataSync.backgroundRun(serviceAuth.session(row.companyId,row.scope),row.scope,guard)});
@@ -1598,7 +1598,8 @@ function createPortalServer(options={}) {
         if(syncPilot)syncPilot.permitRoute(request.method,route);
         if(assignedSync && !(
           request.method==='GET' && (route==='/crm-sources'||route==='/crm-context'||/^\/jobs\/[0-9a-f-]{36}$/i.test(route)) ||
-          request.method==='POST' && (route==='/preview'||route==='/apply')
+          request.method==='POST' && (route==='/preview'||route==='/apply') ||
+          assignedSync.selfServiceSetup && route==='/crm-setup'
         ))throw new HttpError(404,'Tindakan ini tidak tersedia untuk sinkronisasi event CRM.');
         const query=key=>{if(url.searchParams.getAll(key).length!==1||[...url.searchParams.keys()].some(k=>k!==key))throw new HttpError(400,'Invalid integration selection.');return url.searchParams.get(key);};
         if(route==='/alerts'&&request.method==='GET'){if(url.searchParams.size!==0)throw new HttpError(400,'Notifikasi mengikuti kantor akun yang sedang masuk.');return json(res,200,await backgroundAlerts.list(session));}
@@ -1607,6 +1608,14 @@ function createPortalServer(options={}) {
         if(route==='/background/check'&&request.method==='POST'){const body=await readJson(request);if(Object.keys(body).length!==2||!['projectId','expectedRevision'].every(k=>Object.hasOwn(body,k)))throw new HttpError(400,'Pilihan pemeriksaan worker tidak valid.');return json(res,200,await backgroundControl.checkNow(session,body.projectId,body.expectedRevision));}
         if(route==='/crm-context'&&request.method==='GET'){const entry=crmHandoff(url,true);return json(res,200,await dataSync.crmContext(session,entry.clientId,entry.eventId,!!assignedSync));}
         if(route==='/crm-sources'&&request.method==='GET'){const entry=crmHandoff(url,true);return json(res,200,await dataSync.crmSources(session,entry.clientId,entry.eventId));}
+        if(route==='/crm-setup'&&assignedSync?.selfServiceSetup){
+          if(request.method==='GET'){
+            const entry=crmHandoff(url,true);
+            return json(res,200,await dataSync.crmSetup(session,entry.clientId,entry.eventId));
+          }
+          if(url.searchParams.size!==0)throw new HttpError(400,'Pengaturan sumber memakai target event di dalam permintaan.');
+          return json(res,200,await dataSync.saveCrmSetup(session,await readJson(request,8192)));
+        }
         if(route==='/projects'&&request.method==='GET')return json(res,200,await dataSync.projects(session));
         if(route==='/options'&&request.method==='GET'){const value=query('projectId');if(!/^[1-9]\d*$/.test(value)||!Number.isSafeInteger(Number(value)))throw new HttpError(400,'Pilih proyek PMS yang valid.');return json(res,200,await dataSync.choices(session,Number(value)));}
         if(route==='/customers'&&request.method==='GET')return json(res,200,await dataSync.customers(session,query('search')));

@@ -6,6 +6,7 @@ const clientId = params.get('crmClientId');
 const crmEventId = Number(params.get('crmEventId'));
 const parentOrigin = document.querySelector('meta[name="crm-parent-origin"]').content;
 const state = { session: null, sources: [], source: null, linked: false, preview: null, rows: [], shown: 0, busy: false, jobId: null };
+let setup = null;
 const contactLinks = new Map();
 let expiryTimer;
 
@@ -21,6 +22,8 @@ function controls() {
   el('preview').disabled = !state.source || state.busy || !!state.jobId;
   el('apply').disabled = state.busy || !!state.jobId || !state.preview?.canApply ||
     !(Date.parse(state.preview.expiresAt) > Date.now());
+  el('retry-sources').disabled = state.busy || !!state.jobId;
+  setupControls();
 }
 function resetPreview() {
   clearTimeout(expiryTimer);
@@ -38,7 +41,11 @@ async function api(path, body) {
   }
   const response = await fetch(path, init);
   const result = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(result?.error?.message || result?.message || 'Permintaan gagal. Buka kembali menu sync untuk mencoba lagi.');
+  if (!response.ok) {
+    const error = new Error(result?.error?.message || result?.message || 'Permintaan gagal. Buka kembali menu sync untuk mencoba lagi.');
+    error.status = response.status;
+    throw error;
+  }
   if (!result) throw new Error('Jawaban aplikasi belum lengkap. Coba lagi.');
   return result;
 }
@@ -87,7 +94,99 @@ function showSources(result) {
     el('retry-sources').hidden = false;
   }
 }
+const sourceKey = (projectId, eventId) => projectId + '/' + eventId;
+const validId = id => Number.isSafeInteger(id) && id > 0;
+function setupMessage(text, kind = '') {
+  el('setup-notice').dataset.kind = kind;
+  el('setup-notice').textContent = text;
+}
+function pickedPics() {
+  return Array.from(el('setup-pic-list').querySelectorAll('input:checked'), input => Number(input.value));
+}
+function setupControls() {
+  el('setup-retry').disabled = state.busy || !!state.jobId;
+  if (!setup) return;
+  const settings = setup.settings;
+  const locked = !!settings || state.linked;
+  const unavailable = !setup.sources.some(s => sourceKey(s.projectId, s.eventId) === el('setup-source').value);
+  const busy = state.busy || !!state.jobId;
+  const selected = pickedPics();
+  const previous = settings?.picUserIds || [];
+  const dirty = !settings || previous.length !== selected.length || selected.some(id => !previous.includes(id));
+  el('setup-source').disabled = busy || locked;
+  el('setup-pics').disabled = busy || unavailable;
+  el('setup-save').disabled = busy || unavailable || !dirty;
+}
+function renderSetup(result) {
+  checkCompany(result);
+  if (result.eventId !== crmEventId || typeof result.canSetup !== 'boolean') throw new Error('Pengaturan event CRM belum dapat diverifikasi.');
+  if (!result.canSetup) { setup = null; el('setup').hidden = true; return; }
+  const { sources, pics, settings } = result;
+  const keys = new Set();
+  if (!Array.isArray(sources) || !Array.isArray(pics) || !sources.every(s => {
+    const key = sourceKey(s.projectId, s.eventId);
+    if (!validId(s.projectId) || !validId(s.eventId) || !s.name?.trim() || keys.has(key)) return false;
+    keys.add(key); return true;
+  }) || !pics.every(p => validId(p.userId) && p.name?.trim()) ||
+      (settings !== null && (!validId(settings?.projectId) || !validId(settings.emsEventId) ||
+        !validId(settings.version) || !Array.isArray(settings.picUserIds) || !settings.picUserIds.every(validId)))) {
+    throw new Error('Daftar sumber atau PIC belum lengkap. Muat ulang pengaturan.');
+  }
+  setup = result;
+  el('setup').hidden = false;
+  el('setup-form').hidden = false;
+  el('setup-retry').hidden = true;
+  const select = el('setup-source');
+  select.replaceChildren(new Option('Pilih event EMS', ''));
+  const groups = new Map();
+  const nameCounts = new Map();
+  for (const s of sources) {
+    const key = sourceKey(s.projectId, s.name);
+    nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+  }
+  for (const s of sources) {
+    if (!groups.has(s.projectId)) {
+      const group = document.createElement('optgroup');
+      group.label = s.projectName || 'Proyek PMS #' + s.projectId; groups.set(s.projectId, group); select.append(group);
+    }
+    const label = nameCounts.get(sourceKey(s.projectId, s.name)) > 1
+      ? s.name + ' (EMS #' + s.eventId + ')' : s.name;
+    groups.get(s.projectId).append(new Option(label, sourceKey(s.projectId, s.eventId)));
+  }
+  const connectedSource = state.linked ? state.source || (sources.length === 1 ? sources[0] : null) : null;
+  const fixed = settings ? sourceKey(settings.projectId, settings.emsEventId) :
+    connectedSource ? sourceKey(connectedSource.projectId, connectedSource.eventId) : '';
+  if (fixed && !keys.has(fixed)) select.add(new Option('Sumber tersimpan belum tersedia', fixed));
+  select.value = fixed;
+  el('setup-source-help').textContent = fixed && !keys.has(fixed) ? 'Periksa izin sumber di EMS sebelum mengubah akses PIC.' :
+    fixed ? 'Sumber ini terhubung ke event CRM ini.' : state.linked ? 'Sumber yang terhubung belum dapat diakses. Periksa izin sumber di EMS.' :
+      sources.length ? '' : 'Belum ada sumber untuk kantor ini. Periksa hubungan proyek PMS dan event EMS serta izin sumbernya.';
+  const people = new Map(pics.map(p => [p.userId, p]));
+  const assigned = new Set(settings?.picUserIds || []);
+  for (const id of assigned) if (!people.has(id)) people.set(id, { userId: id, name: 'PIC sebelumnya (akun tidak tersedia)' });
+  const names = new Map();
+  for (const person of people.values()) names.set(person.name, (names.get(person.name) || 0) + 1);
+  const list = el('setup-pic-list'); list.replaceChildren();
+  for (const p of people.values()) {
+    const label = document.createElement('label'), box = document.createElement('input');
+    box.type = 'checkbox'; box.value = String(p.userId); box.checked = assigned.has(p.userId);
+    label.append(box, names.get(p.name) > 1 ? p.name + ' · ' + (p.email || '#' + p.userId) : p.name);
+    list.append(label);
+  }
+  el('setup-pic-help').textContent = people.size ? 'Hilangkan centang dan simpan untuk mencabut akses PIC pada event ini.' :
+    'Belum ada PIC yang ditugaskan. Tambahkan PIC di bagian PIC event di CRM.';
+  if (!settings && !state.sources.length) el('setup').open = true;
+  if (settings && !state.linked) {
+    const approved = state.sources.find(s => sourceKey(s.projectId, s.eventId) === fixed);
+    state.linked = true;
+    state.source = approved || null;
+    showLinkedSource();
+    if (!approved) message('Sumber peserta sudah diatur. Akun ini belum bisa melihat peserta dari sumber tersebut.');
+  }
+}
 async function start() {
+  const hadSetupAccess = !el('setup').hidden;
+  setup = null; el('setup').hidden = true;
   state.busy = true; state.sources = []; state.source = null; state.linked = false;
   contactLinks.clear(); resetPreview(); showLinkedSource();
   el('retry-sources').hidden = true;
@@ -96,10 +195,55 @@ async function start() {
   try {
     state.session = await api('/api/session');
     const query = new URLSearchParams({ crmClientId: clientId, crmEventId: String(crmEventId) });
-    showSources(await api('/api/data-sync/crm-sources?' + query));
+    const [sourceResult, setupResult] = await Promise.allSettled([
+      api('/api/data-sync/crm-sources?' + query), api('/api/data-sync/crm-setup?' + query)
+    ]);
+    if (sourceResult.status === 'fulfilled') showSources(sourceResult.value);
+    if (setupResult.status === 'fulfilled') renderSetup(setupResult.value);
+    else if ([403, 404].includes(setupResult.reason?.status)) {
+      setup = null; el('setup').hidden = true;
+    } else {
+      if (hadSetupAccess) {
+        el('setup').hidden = false;
+        el('setup-form').hidden = true;
+        el('setup-retry').hidden = false;
+        setupMessage('Pengaturan belum dapat dimuat. Coba lagi.', 'error');
+      } else {
+        // An unavailable optional administration view must not interrupt the participant workflow.
+        el('retry-sources').hidden = false;
+      }
+      setup = null;
+    }
+    if (sourceResult.status === 'rejected') throw sourceResult.reason;
   } catch (err) { message(err.message, 'error'); el('retry-sources').hidden = false; }
   finally { state.busy = false; controls(); }
 }
+el('setup-retry').onclick = () => { setupMessage(''); start(); };
+el('setup-form').onchange = () => { setupMessage(''); setupControls(); };
+el('setup-form').onsubmit = async event => {
+  event.preventDefault();
+  if (!setup || el('setup-save').disabled) return;
+  const [projectId, emsEventId] = el('setup-source').value.split('/').map(Number);
+  const picUserIds = pickedPics(), expectedVersion = setup.settings?.version || 0;
+  state.busy = true; resetPreview(); signal('busy', { busy: true });
+  setupMessage('Menyimpan pengaturan…');
+  try {
+    const result = await api('/api/data-sync/crm-setup', { crmClientId: clientId, crmEventId, projectId, emsEventId, picUserIds, expectedVersion });
+    checkCompany(result);
+    if (result.eventId !== crmEventId || result.settings?.projectId !== projectId || result.settings.emsEventId !== emsEventId ||
+        !validId(result.settings.version) || !Array.isArray(result.settings.picUserIds) ||
+        result.settings.picUserIds.length !== picUserIds.length || picUserIds.some(id => !result.settings.picUserIds.includes(id))) {
+      throw new Error('Hasil penyimpanan belum bisa dipastikan. Muat ulang pengaturan.');
+    }
+    setupMessage(picUserIds.length ? 'Pengaturan tersimpan. PIC yang dipilih dapat menarik peserta dari sumber ini.' :
+      'Pengaturan tersimpan. Akses sinkronisasi PIC untuk event ini telah dikosongkan.', 'success');
+    await start();
+  } catch (error) {
+    setupMessage(error.status === 409 ? 'Pengaturan berubah. Muat ulang dan periksa pilihan PIC sebelum menyimpan lagi.' : error.message, 'error');
+    el('setup-retry').hidden = false;
+    if (error.status === 409 || error.status === 403) el('setup-form').hidden = true;
+  } finally { state.busy = false; controls(); signal('busy', { busy: false }); }
+};
 function addRows() {
   const fragment = document.createDocumentFragment();
   const next = Math.min(state.shown + 50, state.rows.length);

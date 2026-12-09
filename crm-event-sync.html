@@ -11,6 +11,22 @@
 <body>
   <main>
     <p id="destination" hidden></p>
+    <details id="setup" hidden>
+      <summary>Atur sumber EMS dan akses PIC</summary>
+      <form id="setup-form">
+        <label for="setup-source">Sumber peserta</label>
+        <select id="setup-source" required></select>
+        <p id="setup-source-help"></p>
+        <fieldset id="setup-pics">
+          <legend>PIC yang boleh menarik peserta</legend>
+          <div id="setup-pic-list"></div>
+        </fieldset>
+        <p id="setup-pic-help"></p>
+        <button id="setup-save" type="submit" disabled>Simpan pengaturan</button>
+      </form>
+      <p id="setup-notice" role="status" aria-live="polite"></p>
+      <button id="setup-retry" class="secondary" type="button" hidden>Muat ulang pengaturan</button>
+    </details>
     <form id="source">
       <label id="source-picker">Event EMS <select id="ems" required disabled><option value="">Memuat event…</option></select></label>
       <div id="linked-source" hidden>
