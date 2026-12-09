@@ -1353,6 +1353,24 @@ test('an authorization already in flight cannot deliver a callback after global 
 const companyB={companyId:2,apps:{pms:{clientId:'pms-company-b',baseUrl:'http://127.0.0.1:8282',frontendUrl:'http://127.0.0.1:8284',callbackUri:'http://127.0.0.1:8284/api/tagtog/callback'},crm:{clientId:'crm-company-b',baseUrl:'http://127.0.0.1:8286',frontendUrl:'http://127.0.0.1:8288',callbackUri:'http://127.0.0.1:8288/api/tagtog/callback'}}};
 const authorizeQuery=(client,callback)=>new URLSearchParams({client_id:client,redirect_uri:callback,code_challenge:'a'.repeat(43),code_challenge_method:'S256',state:'b'.repeat(43)});
 
+test('a shared native app uses the company returned by IAM for the signed-in member',async t=>{
+  const f=await fixture(t,{companyUser:true,sharedOfficeApps:['pms']});
+  const auth=await f.login();
+  const headers={Cookie:auth.cookie};
+  const frontendUrl='http://127.0.0.1:8184';
+  const redirectUri=frontendUrl+'/api/tagtog/callback';
+  const clientId='pms-local';
+  f.state.companyId=2;
+  f.state.availableApps=[{id:'pms',clientId,companyId:2,frontendUrl,redirectUri}];
+  const session=await (await f.request('/api/session',{headers})).json();
+  assert.equal(session.apps[0].companyId,2);
+  const result=await f.request('/sso/authorize?'+authorizeQuery(clientId,redirectUri),{headers});
+  assert.equal(result.status,303);
+  assert.equal(new URL(result.headers.get('location')).origin,frontendUrl);
+  f.state.availableApps=[];
+  assert.equal((await f.request('/launch/pms',{headers})).status,403);
+});
+
 test('company launchers use fresh IAM registrations and only trusted exact company addresses',async t=>{
   const started=[];const f=await fixture(t,{companyUser:true,companyInstances:[companyB],ensureInstance:async(...args)=>started.push(args)});const auth=await f.login();
   assert.equal(auth.session.user.company.id,1);assert.equal(auth.session.apps[0].launchUrl,origin+'/launch/pms');

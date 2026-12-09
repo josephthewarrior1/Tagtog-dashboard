@@ -38,7 +38,28 @@ function normalizeInput(input){check(input&&typeof input==='object'&&!Array.isAr
  return{...(entry?{crmEntry:{clientId:entry.clientId,eventId:entry.eventId}}:{}),projectId:input.projectId,schedule:normalizedSchedule,ems:{targetEventId:ems.targetEventId??null,clientAccountId:ems.clientAccountId??null},crm:{targetEventId:crm.targetEventId??null,clientCompanyId:crm.clientCompanyId??null,...(crm.destination?{destination:crm.destination}:{})},contactLinks};
 }
 function createDataSync(options){const settings=options.settings||null,clock=options.clock||Date.now,fetcher=options.fetch||fetch,bootId=crypto.randomUUID(),store=journal(settings?.stateDirectory||null,bootId),plans=new Map(),queues=new Map(),active=new Map(),watches=new Map(),autoInterval=options.autoIntervalMs||60000;
- if(settings){check(settings.owner===OWNER&&Array.isArray(settings.companies),500,'Konfigurasi integrasi tidak valid.');const ids=new Set(),datasets=new Set(),secrets=new Set();for(const c of settings.companies){check(positive(c.companyId)&&!ids.has(c.companyId),500,'Company integrasi tidak valid.');ids.add(c.companyId);for(const app of APPS){const a=c.apps[app],trusted=options.catalog.find(t=>t.id===app&&t.companyId===c.companyId);check(a&&trusted&&a.clientId===trusted.clientId&&a.apiUrl===trusted.baseUrl&&a.frontendUrl===trusted.frontendUrl&&a.callbackUri===trusted.callbackUri&&uuid(a.datasetId)&&!datasets.has(a.datasetId)&&typeof a.secret==='string'&&a.secret.length>=32,500,'Namespace atau tujuan integrasi tidak tepercaya.');datasets.add(a.datasetId);if(app!=='pms'||a.connectorSecret){check(typeof a.connectorSecret==='string'&&a.connectorSecret.length>=32&&!secrets.has(a.connectorSecret),500,'Kunci integrasi harus terpisah.');secrets.add(a.connectorSecret);}}}}
+ if (settings) {
+  check(settings.owner === OWNER && Array.isArray(settings.companies),500,'Konfigurasi integrasi tidak valid.');
+  const ids=new Set(), datasets=new Set(), secrets=new Set();
+  for (const c of settings.companies) {
+   check(positive(c.companyId) && !ids.has(c.companyId),500,'Company integrasi tidak valid.');
+   ids.add(c.companyId);
+   for (const app of APPS) {
+    const a=c.apps[app];
+    const trusted=options.catalog.find(t=>t.id===app && t.clientId===a?.clientId &&
+      (t.companyId===c.companyId || t.sharedOffices===true));
+    check(a && trusted && a.apiUrl===trusted.baseUrl && a.frontendUrl===trusted.frontendUrl &&
+      a.callbackUri===trusted.callbackUri && uuid(a.datasetId) && !datasets.has(a.datasetId.toLowerCase()) &&
+      typeof a.secret==='string' && a.secret.length>=32,500,'Namespace atau tujuan integrasi tidak tepercaya.');
+    datasets.add(a.datasetId.toLowerCase());
+    if (app!=='pms' || a.connectorSecret) {
+     check(typeof a.connectorSecret==='string' && a.connectorSecret.length>=32 && !secrets.has(a.connectorSecret),
+      500,'Kunci integrasi harus terpisah.');
+     secrets.add(a.connectorSecret);
+    }
+   }
+  }
+ }
  async function context(session){const companyId=await options.assertAccess(session);check(settings,404,'Integrasi data belum diaktifkan.');const company=settings.companies.find(c=>c.companyId===companyId);check(company,403,'Integrasi untuk company ini belum disiapkan.');return company;}
  async function assertCompany(session,company){check(await options.assertAccess(session)===company.companyId,403,'Company akun berubah. Buka kembali pratinjau untuk kantor yang baru.');}
  async function credentials(session,company,app,force=false){await assertCompany(session,company);session.dataSyncTokens??=new Map();const a=company.apps[app],key=company.companyId+'/'+a.clientId,previous=session.dataSyncTokens.get(key);if(previous?.pending)return previous.pending;if(!force&&previous?.expiresAt>clock()+10000)return previous.token;

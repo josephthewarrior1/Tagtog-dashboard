@@ -152,13 +152,15 @@ function validateSsoRequest(url, config) {
   const clients = config.applicationCatalog || applicationCatalog(config);
   const client = clients.find(item => item.clientId === clientId);
   if (!client || redirectUri !== client.callbackUri || url.searchParams.get('code_challenge_method') !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(challenge) || !/^[A-Za-z0-9_-]{32,128}$/.test(state)) throw new HttpError(400,'The application sign-in request is not valid. Start again from your application.');
-  return {clientId,redirectUri,companyId:client.companyId,appId:client.id,codeChallenge:challenge,codeChallengeMethod:'S256',state};
+  return {clientId,redirectUri,sharedOffices:client.sharedOffices===true,companyId:client.companyId,appId:client.id,codeChallenge:challenge,codeChallengeMethod:'S256',state};
 }
 function applicationCatalog(config) {
   const positive=value=>Number.isSafeInteger(value)&&value>0;
   const origin=value=>{const parsed=new URL(value);if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password||parsed.search||parsed.hash||parsed.pathname!=='/'||parsed.protocol==='http:'&&!['127.0.0.1','localhost','[::1]'].includes(parsed.hostname))throw new Error('Invalid company application address');return parsed.origin;};
   if(!positive(config.companyId))throw new Error('Configure the original company ID');
   if(config.pmsEnabled!==undefined&&typeof config.pmsEnabled!=='boolean')throw new Error('Invalid PMS enablement');
+  const shared=config.sharedOfficeApps??[];
+  if(!Array.isArray(shared)||new Set(shared).size!==shared.length||shared.some(id=>!['pms','crm','ems'].includes(id)))throw new Error('Invalid shared application catalog');
   const original={companyId:config.companyId,apps:{}};
   if(config.pmsEnabled!==false)original.apps.pms={clientId:config.ssoClientId,baseUrl:config.pmsBaseUrl,frontendUrl:config.pmsFrontendUrl,callbackUri:config.pmsCallbackUri};
   if(config.crmEnabled===true)original.apps.crm={clientId:config.crmSsoClientId,baseUrl:config.crmBaseUrl,frontendUrl:config.crmFrontendUrl,callbackUri:config.crmCallbackUri};
@@ -181,7 +183,7 @@ function applicationCatalog(config) {
         if (id!=='ems' || addresses.has(scannerOrigin)) throw new Error('Scanner origin must be separate from other application addresses');
         addresses.add(scannerOrigin);
       }
-      rows.push(Object.freeze({id,companyId:company.companyId,clientId:app.clientId,baseUrl,launchOnly,frontendUrl,callbackUri:app.callbackUri,
+      rows.push(Object.freeze({id,sharedOffices:company===original&&shared.includes(id),companyId:company.companyId,clientId:app.clientId,baseUrl,launchOnly,frontendUrl,callbackUri:app.callbackUri,
         ...(scannerOrigin && {scannerOrigin})}));
     }
   }
@@ -1328,8 +1330,8 @@ function createPortalServer(options={}) {
     if(companyId===null)return [];
     const matches=available.flatMap(app=>{
       if(!app||typeof app!=='object'||Array.isArray(app))return [];
-      const trusted=config.applicationCatalog.find(row=>row.companyId===companyId&&row.id===app.id&&row.clientId===app.clientId&&row.frontendUrl===app.frontendUrl&&row.callbackUri===app.redirectUri&&app.companyId===companyId);
-      return trusted?[trusted]:[];
+      const trusted=config.applicationCatalog.find(row=>(row.sharedOffices===true||row.companyId===companyId)&&row.id===app.id&&row.clientId===app.clientId&&row.frontendUrl===app.frontendUrl&&row.callbackUri===app.redirectUri&&app.companyId===companyId);
+      return trusted?[trusted.sharedOffices?Object.freeze({...trusted,companyId}):trusted]:[];
     });
     if(new Set(matches.map(app=>app.id)).size!==matches.length)throw new HttpError(502,'The application directory is ambiguous.');
     return matches;
@@ -1614,11 +1616,12 @@ function createPortalServer(options={}) {
         const sso=validateSsoRequest(url,config);const session=await authenticate(request,res,{optional:true});
         if(!session)return redirect(res,'/login?returnTo='+encodeURIComponent(url.pathname+url.search));
         applicationAccessSession=session;
-        if(activeCompany(session.user)!==sso.companyId||!(await allowedApplications(session)).some(app=>app.clientId===sso.clientId))throw new HttpError(403,'Aplikasi tersebut berada di company lain atau aksesnya belum diberikan.');
+        const authorizedCompany=activeCompany(session.user);
+        if(authorizedCompany===null||(!sso.sharedOffices&&authorizedCompany!==sso.companyId)||!(await allowedApplications(session)).some(app=>app.companyId===authorizedCompany&&app.clientId===sso.clientId))throw new HttpError(403,'Aplikasi tersebut berada di company lain atau aksesnya belum diberikan.');
         const authorization=await iam(session,'/api/sso/authorize',{method:'POST',body:{clientId:sso.clientId,redirectUri:sso.redirectUri,codeChallenge:sso.codeChallenge,codeChallengeMethod:'S256'}});
         if(session.signingOut || sessions.get(cookieValue(request))!==session || session.expiresAt<=Date.now())throw new HttpError(401,'Please sign in to TAGTOG again.');
         const current=await authenticate(request,res);
-        if(current!==session||activeCompany(current.user)!==sso.companyId)throw new HttpError(403,'Company akun berubah. Buka kembali portal.');
+        if(current!==session||activeCompany(current.user)!==authorizedCompany)throw new HttpError(403,'Company akun berubah. Buka kembali portal.');
         if(typeof authorization?.code!=='string')throw new HttpError(502,'Unable to open the application. Please try again.');
         const target=new URL(sso.redirectUri);target.searchParams.set('code',authorization.code);target.searchParams.set('state',sso.state);return redirect(res,target.href);
       }
@@ -2022,7 +2025,7 @@ async function loadConfig(environment = process.env) {
   }
   const portal = {
     ...local.portal,
-    dataSync: settingsFor(__dirname, local),
+    dataSync: local.portal?.sharedOfficeSync ?? settingsFor(__dirname, local),
     backgroundSync: serviceSettingsFor(__dirname, local)
   };
   const originOverrides = {

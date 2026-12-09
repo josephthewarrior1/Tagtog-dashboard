@@ -2,6 +2,24 @@
 const{test}=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto');
 const{createDataSync,SyncError,normalizeInput,OWNER}=require('../company-sync.cjs');
 const datasets={pms:'11111111-1111-4111-8111-111111111111',crm:'22222222-2222-4222-8222-222222222222',ems:'33333333-3333-4333-8333-333333333333'};
+
+test('shared endpoints accept distinct office datasets and connector keys',()=>{
+ const {apps,catalog}=fixture();
+ const secondApps=structuredClone(apps);
+ for (const target of Object.values(secondApps)) {
+  target.datasetId=crypto.randomUUID();
+  if (target.connectorSecret) target.connectorSecret=crypto.randomBytes(32).toString('hex');
+ }
+ const settings={owner:OWNER,companies:[{companyId:1,apps},{companyId:2,apps:secondApps}]};
+ const shared=catalog.map(entry=>({...entry,sharedOffices:true}));
+ assert.throws(()=>createDataSync({settings,catalog}),SyncError);
+ const bridge=createDataSync({settings,catalog:shared});
+ assert.equal(bridge.available(2),true);
+ assert.equal(bridge.available(3),false);
+ bridge.close();
+ secondApps.crm.datasetId=apps.crm.datasetId;
+ assert.throws(()=>createDataSync({settings,catalog:shared}),SyncError);
+});
 test('CRM entry resolves bound native IDs and partial backlinks with only GET reads',async()=>{
  const f=fixture();await complete(f,await f.bridge.preview(f.session,f.input));
  f.state.project.links=null;const before=f.state.requests.length;
