@@ -74,9 +74,9 @@ def build(key, repo, revision):
         "crm-fe": [("crm-web", ".", "integrations/tagtog/Dockerfile", [
             "TAGTOG_PORTAL_URL", "CRM_TAGTOG_CALLBACK_URL", "CRM_TAGTOG_SETTINGS_EMBED_ORIGIN"
         ])],
-        "pms-be": [("pms-api", ".", "Dockerfile", ["TAGTOG_BUILD_PROFILE=shared-office"])],
-        "pms-fe": [("pms-web", ".", "Dockerfile", [
-            "TAGTOG_BUILD_PROFILE=shared-office", "TAGTOG_PORTAL_URL",
+        "pms-be": [("pms-api", ".", "integrations/tagtog-shared-office/Dockerfile", [])],
+        "pms-fe": [("pms-web", ".", "integrations/tagtog-shared-office/Dockerfile", [
+            "TAGTOG_PORTAL_URL",
             "PMS_TAGTOG_CALLBACK_URL", "PMS_TAGTOG_SETTINGS_EMBED_ORIGIN",
             "NEXT_PUBLIC_API_BASE_URL", "NEXT_PUBLIC_ONLYOFFICE_URL"
         ])],
