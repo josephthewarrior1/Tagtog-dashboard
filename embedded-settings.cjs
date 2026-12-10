@@ -13,7 +13,8 @@ const localWorkspaces = new Map([
   ]],
 ]);
 const livePms = { key: 'pms', label: 'PMS', origin: 'https://pms.tagtog.id', pane: '/admin/tagtog-settings' };
-const liveCrm = { key: 'crm', label: 'CRM', origin: 'https://crm-staging.tagtog.id', pane: '/tagtog/settings' };
+const liveCrm = ['https://crm.tagtog.id', 'https://crm-staging.tagtog.id']
+  .map(origin => ({ key: 'crm', label: 'CRM', origin, pane: '/tagtog/settings' }));
 const liveEms = { key: 'ems', label: 'EMS', origin: 'https://ems-staging.tagtog.id', pane: '/tagtog/settings' };
 
 function embeddedSettingsEnabled(config) {
@@ -30,11 +31,13 @@ function settingsApplications(config, entitlements, { pmsAdmin = false, crmAdmin
     crm: crmAdmin && config.crmSettingsEmbedEnabled === true,
     ems: emsAdmin && config.emsSettingsEmbedEnabled === true,
   };
+  const isEntitled = route => entitlements.some(app =>
+    app.id === route.key && app.frontendUrl === route.origin);
+  const crmRoute = liveCrm.find(isEntitled);
   const offered = config.portalOrigin === liveWorkspace
-    ? [livePms, liveCrm, liveEms]
+    ? [livePms, ...(crmRoute ? [crmRoute] : []), liveEms]
     : localRoutes;
-  return offered.filter(route => allowed[route.key] &&
-    entitlements.some(app => app.id === route.key && app.frontendUrl === route.origin));
+  return offered.filter(route => allowed[route.key] && isEntitled(route));
 }
 
 function composeSettingsPage(template, applications, { officeUsers = false } = {}) {

@@ -71,6 +71,21 @@ test('CRM settings require explicit embed configuration and current native admin
   assert.match(composeSettingsPage(template, offered), /19743\/api\/tagtog\/start\?returnTo=%2Ftagtog%2Fsettings/);
 });
 
+test('live CRM settings use the exact entitled production or staging origin', () => {
+  const live = { portalOrigin: 'https://portal.tagtog.id', crmSettingsEmbedEnabled: true };
+  const production = { id: 'crm', frontendUrl: 'https://crm.tagtog.id' };
+  const staging = { id: 'crm', frontendUrl: 'https://crm-staging.tagtog.id' };
+  const rights = { crmAdmin: true };
+  assert.deepEqual(settingsApplications(live, [production], rights).map(app => app.origin), [production.frontendUrl]);
+  assert.deepEqual(settingsApplications(live, [staging], rights).map(app => app.origin), [staging.frontendUrl]);
+  assert.deepEqual(settingsApplications(live, [staging, production], rights).map(app => app.origin), [production.frontendUrl]);
+  assert.deepEqual(settingsApplications(live, [production]), []);
+  assert.deepEqual(settingsApplications(live, [{ ...production, frontendUrl: 'https://crm.tagtog.id.example.com' }], rights), []);
+  const template = readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+  assert.match(composeSettingsPage(template, settingsApplications(live, [production], rights)),
+    /https:\/\/crm\.tagtog\.id\/api\/tagtog\/start\?returnTo=%2Ftagtog%2Fsettings/);
+});
+
 test('isolated onboarding settings use only their own trusted PMS and EMS origins', () => {
   const onboarding = { portalOrigin: 'http://127.0.0.1:19820', localAppSettings: true, emsSettingsEmbedEnabled: true };
   const rights = { pmsAdmin: true, emsAdmin: true };
