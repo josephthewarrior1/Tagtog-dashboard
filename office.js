@@ -6,6 +6,7 @@
   const form = $('office-form');
   const save = $('office-save');
   const cancel = $('office-cancel');
+  const back = $('office-back');
   const appFilters = $('office-app-filters');
   const menu = window.createTagtogAccountMenu(document.querySelector('.account-control'), {returnTo: '/office'});
   const pageSize = 12;
@@ -178,7 +179,36 @@
     return { wrapper, input };
   }
 
-  function open(title, action, content, handler) {
+  function passwordField(label, name) {
+    const { wrapper: fieldLabel, input } = field(label, name, 'password', 'new-password');
+    input.id = 'office-' + name;
+    input.minLength = 12;
+    input.maxLength = 72;
+
+    const toggle = element('button', null, 'office-password-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-label', 'Lihat ' + label.toLowerCase());
+    toggle.setAttribute('aria-controls', input.id);
+    toggle.innerHTML = `
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>
+        <circle cx="12" cy="12" r="3"/>
+        <path class="office-password-slash" d="m3 3 18 18"/>
+      </svg>`;
+    function setVisible(visible) {
+      input.type = visible ? 'text' : 'password';
+      toggle.setAttribute('aria-pressed', String(visible));
+    }
+    setVisible(false);
+    toggle.addEventListener('click', () => setVisible(input.type === 'password'));
+
+    const wrapper = element('div', null, 'office-password-field');
+    wrapper.append(fieldLabel, toggle);
+    return { wrapper, input, setVisible };
+  }
+
+  function open(title, action, content, handler, previousStep = null) {
     submit = handler;
     $('office-dialog-title').textContent = title;
     $('office-dialog-body').replaceChildren(...content);
@@ -186,6 +216,8 @@
     save.hidden = !handler;
     save.textContent = action || '';
     cancel.textContent = handler ? 'Batal' : 'Tutup';
+    back.hidden = !previousStep;
+    back.onclick = previousStep;
     save.className = 'primary-button';
     if (!dialog.open) dialog.showModal();
   }
@@ -319,17 +351,19 @@
   }
 
   function changeStaffPassword(user) {
-    const password = field('Password baru staf', 'new-password', 'password', 'new-password');
-    const confirmation = field('Konfirmasi password baru', 'confirm-password', 'password', 'new-password');
-    password.input.minLength = confirmation.input.minLength = 12;
-    password.input.maxLength = confirmation.input.maxLength = 72;
-    const help = element('p', 'Gunakan minimal 12 karakter. Staf perlu masuk lagi dengan password baru.', 'form-hint');
+    const password = passwordField('Password baru staf', 'new-password');
+    const confirmation = passwordField('Konfirmasi password baru', 'confirm-password');
+    const identity = element('p', [user.fullName, user.email].filter(Boolean).join(' · '), 'office-dialog-copy');
+    const help = element('p', 'Gunakan minimal 12 karakter.', 'form-hint');
     help.id = 'office-reset-password-help';
     password.input.setAttribute('aria-describedby', help.id);
-    open('Ubah password staf', 'Simpan password', [
-      element('p', [user.fullName, user.email].filter(Boolean).join(' · '), 'office-dialog-copy'),
-      password.wrapper, confirmation.wrapper, help,
-    ], async () => {
+
+    function showForm() {
+      open('Ubah password staf', 'Lanjut', [identity, password.wrapper, confirmation.wrapper, help], review);
+      password.input.focus();
+    }
+
+    function review() {
       const newPassword = password.input.value;
       if (newPassword.length < 12 || !newPassword.trim()) throw new Error('Gunakan minimal 12 karakter.');
       if (new TextEncoder().encode(newPassword).length > 72) {
@@ -339,16 +373,28 @@
         confirmation.input.focus();
         throw new Error('Konfirmasi password baru belum cocok.');
       }
-      let result;
-      try {
-        result = await request(`/api/office/staff/${user.id}/password`, 'PUT', {newPassword});
-      } finally {
-        password.input.value = confirmation.input.value = '';
-      }
-      if (result?.passwordChanged !== true) throw new Error('Perubahan password belum dapat dikonfirmasi.');
-      return 'Password staf diperbarui.';
-    });
-    password.input.focus();
+      password.setVisible(false);
+      confirmation.setVisible(false);
+      open('Konfirmasi perubahan password', 'Ya, ubah password', [
+        identity,
+        element('p', 'Staf perlu masuk lagi ke TAGTOG dengan password baru.', 'office-dialog-copy'),
+      ], async () => {
+        try {
+          const result = await request(`/api/office/staff/${user.id}/password`, 'PUT', {newPassword});
+          if (result?.passwordChanged !== true) throw new Error('Perubahan password belum dapat dikonfirmasi.');
+          return 'Password staf diperbarui.';
+        } catch (error) {
+          showForm();
+          throw error;
+        } finally {
+          password.input.value = confirmation.input.value = '';
+        }
+      }, showForm);
+      back.focus();
+      return null;
+    }
+
+    showForm();
   }
 
   function confirmStatus(user) {
@@ -377,14 +423,19 @@
   $('office-add').addEventListener('click', create);
   cancel.addEventListener('click', () => dialog.close());
   dialog.addEventListener('cancel', event => { if (submitting) event.preventDefault(); });
-  dialog.addEventListener('close', () => { $('office-dialog-body').replaceChildren(); submit = null; });
+  dialog.addEventListener('close', () => {
+    $('office-dialog-body').replaceChildren();
+    submit = back.onclick = null;
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (!submit || submitting) return;
     submitting = save.disabled = cancel.disabled = true;
+    back.disabled = !back.hidden;
     $('office-error').hidden = true;
     try {
       const result = await submit();
+      if (result === null) return;
       const {text,loginPath}=typeof result==='string'?{text:result}:result;
       dialog.close();
       notify(text, 'success');
@@ -403,7 +454,7 @@
       $('office-error').textContent = error.message;
       $('office-error').hidden = false;
     } finally {
-      submitting = save.disabled = cancel.disabled = false;
+      submitting = save.disabled = cancel.disabled = back.disabled = false;
     }
   });
 

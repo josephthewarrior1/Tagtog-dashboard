@@ -31,6 +31,28 @@
 .office-roster .empty { margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
 html:has(#office-dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .office-dialog-copy { margin: 0 0 18px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.office-password-field { position: relative; margin-bottom: 16px; }
+.office-password-field > .field { margin: 0; }
+.office-password-field input { padding-inline-end: 50px; }
+.office-password-field input::-ms-reveal { display: none; }
+.office-password-toggle {
+  position: absolute;
+  inset-inline-end: 1px;
+  inset-block-end: 1px;
+  width: 44px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.office-password-toggle:hover { background: #edf3ff; color: var(--brand); }
+.office-password-toggle svg { width: 20px; height: 20px; }
+.office-password-toggle[aria-pressed="false"] .office-password-slash { display: none; }
 .office-access-hint { margin-top: -8px; font-size: 13px; }
 .office-checks { display: flex; flex-wrap: wrap; gap: 14px; margin: 0 0 15px; padding: 10px 13px; border: 1px solid var(--line); border-radius: 8px; }
 .office-checks legend { color: var(--muted); font-size: 12px; }
