@@ -8,6 +8,7 @@ const {readCompanyReadiness}=require('./company-readiness.cjs');
 const {createDataSync,settingsFor,SyncError}=require('./company-sync.cjs');
 const {manualSyncPilot,assignedEventSync}=require('./manual-sync-pilot.cjs');
 const {parseCrmHandoff}=require('./crm-handoff.cjs');
+const {createProjectImport}=require('./project-import.cjs');
 const {serviceSettingsFor,createServiceAuth}=require('./service-auth.cjs');
 const {BackgroundError,createBackgroundStore,createBackgroundWorker}=require('./background-queue.cjs');
 const {createBackgroundControl}=require('./background-control.cjs');
@@ -374,6 +375,8 @@ function createPortalServer(options={}) {
   const isPilotActor=session=>syncPilot?.isActor(session.user,
     sessions.get(session.id)===session&&session.passwordAuthenticated===true&&!serviceAuth.isServiceSession(session));
   const backgroundStore=createBackgroundStore({directory:config.backgroundSync?.stateDirectory||null,companyIds:serviceAuth.companyIds()});
+  const projectImport=createProjectImport({settings:config.projectImport,catalog:config.applicationCatalog,profiles:nativeProfiles,
+    fetch:config.fetch,iam,ensureInstance,assertAccess:assertProjectImportAccess});
   const dataSync=createDataSync({settings:privateSyncApps?.settings||config.dataSync||null,catalog:privateSyncApps?.catalog||config.applicationCatalog,pilot:syncPilot,crmEventOnly:!!assignedSync,allowedCrmEventIds:assignedSync?.allowedCrmEventIds,selfServiceSetup:assignedSync?.selfServiceSetup,setupCrmEventIds:assignedSync?.setupCrmEventIds,iamOrigin:config.iamBaseUrl,fetch:config.fetch,iam:(session,endpoint,options)=>iam(session,endpoint,options),ensureInstance:(companyId,app)=>ensureInstance(companyId,app,true),assertAccess:assertDataSyncAccess,
     assertSetupAccess:assignedSync?.selfServiceSetup===true ? session=>assertDataSyncAccess(session,true) : undefined,
     isServiceSession:session=>serviceAuth.isServiceSession(session),backgroundManaged:(companyId,projectId)=>serviceAuth.available(companyId)&&backgroundStore.get(companyId,projectId)?.enabled===true});
@@ -1317,6 +1320,33 @@ function createPortalServer(options={}) {
       ? packageEmsSetup.update(session,companyId,saved) : activeEms(saved)&&packageEmsSetup.status(companyId,saved));
     return json(res,200,setup?{...saved,emsStaffSetup:setup}:saved);
   }
+  async function assertProjectImportAccess(session,company,sourceAccess) {
+    const active=()=>sessions.get(session.id)===session && !session.signingOut && session.expiresAt>Date.now();
+    const actor=session.projectImportSubject;
+    if (!active() || !Number.isSafeInteger(actor) || actor<1 || legacySession(session) || serviceAuth.isServiceSession(session)) {
+      throw new HttpError(403,'Masuk ke TAGTOG dengan akun pribadi kantor ini.');
+    }
+    session.user=await identity(session);
+    const user=session.user, companyId=activeCompany(user);
+    if (user.id!==actor || user.status!=='ACTIVE' || user.passwordChangeRequired || user.platformAdmin || syncPilot?.isTester(user) ||
+        (user.actorType!=null && user.actorType!=='HUMAN') || companyId!==company.companyId) {
+      throw new HttpError(403,'Akun kantor aktif diperlukan untuk mengimpor proyek.');
+    }
+    const apps=await allowedApplications(session);
+    const requiredApps=sourceAccess==='personal' ? ['pms','crm'] : ['crm'];
+    if (!active() || activeCompany(session.user)!==companyId || !requiredApps.every(id=>apps.some(app=>
+      app.id===id && app.clientId===company.apps[id].clientId && app.companyId===companyId))) {
+      throw new HttpError(403,sourceAccess==='personal'?'Akun memerlukan akses PMS dan CRM.':'Akses CRM kantor ini diperlukan.');
+    }
+    if (sourceAccess==='office') {
+      const policy=user.company.package;
+      if (policy?.active!==true || policy.effectiveStatus!=='ACTIVE' || !Array.isArray(policy.applications) ||
+          !['CRM','PMS'].every(id=>policy.applications.includes(id))) {
+        throw new HttpError(403,'Paket kantor perlu mengaktifkan CRM dan PMS untuk mengimpor proyek.');
+      }
+    }
+    return companyId;
+  }
   async function assertDataSyncAccess(session,setupOnly=false){
     if(!setupOnly&&!privateSyncApps&&serviceAuth.isServiceSession(session))return serviceAuth.assertAccess(session);
     if(!session||sessions.get(session.id)!==session||session.signingOut||session.expiresAt<=Date.now())throw new SyncError(401,'Masuk kembali ke TAGTOG untuk menjalankan integrasi.');
@@ -1357,6 +1387,8 @@ function createPortalServer(options={}) {
   const publicFiles=new Set(['login.js','logout.js','set-password.js','auth.css','styles.css','app.js','config.js','admin.js','admin.css','office.js','office.css','integration.js','integration.css','classification-ui.js','sync-alerts-ui.js','ai-quota.js','ai-quota.css','theme.css','portal-shell.js','profile-password.js','account-menu.js','assets/company-directory.css','assets/inter-variable.woff2','assets/dm-sans-latin-600.woff2','assets/dm-sans-latin-700.woff2','assets/Inter-LICENSE.txt','assets/DM-Sans-LICENSE.txt']);
   publicFiles.add('crm-event-sync.js');
   publicFiles.add('crm-event-sync.css');
+  publicFiles.add('crm-project-import.js');
+  publicFiles.add('crm-project-import.css');
   if (applicationSettingsEnabled) {
     publicFiles.add('application-settings.js');
     publicFiles.add('assets/application-settings.css');
@@ -1398,7 +1430,7 @@ function createPortalServer(options={}) {
     const absolute=path.resolve(config.root,relative);
     if (!absolute.startsWith(path.resolve(config.root)+path.sep)) throw new HttpError(404,'Not found.');
     let content;try {content=await fs.readFile(absolute);} catch {throw new HttpError(404,'Not found.');}
-    if(relative==='crm-event-sync.html' && crmParentOrigin){
+    if(['crm-event-sync.html','crm-project-import.html'].includes(relative) && crmParentOrigin){
       content=content.toString('utf8').replaceAll('{{CRM_PARENT_ORIGIN}}',crmParentOrigin);
     } else if(accessDeniedPage){
       if(accessDeniedPage.settings){
@@ -1448,6 +1480,26 @@ function createPortalServer(options={}) {
     const directoryBridge=directoryBridges.get(activeCompany(session.user));
     return directoryBridge.forward(request,res,url,(fragment,status)=>serve(res,'index.html',{directoryPage:{fragment,status}}));
   }
+  function projectImportClient(url) {
+    const entry=crmHandoff(url,true);
+    if (entry.eventId!==null) throw new HttpError(400,'Buka impor proyek dari daftar event CRM.');
+    return entry.clientId;
+  }
+  async function serveProjectImport(request,res,url) {
+    if (request.method!=='GET') throw new HttpError(405,'Method not allowed.');
+    const clientId=projectImportClient(url);
+    const app=config.applicationCatalog.find(row=>row.id==='crm' && row.clientId===clientId);
+    if (!app) throw new HttpError(403,'Buka impor proyek dari CRM kantor aktif.');
+    const crmParentOrigin=new URL(app.frontendUrl).origin;
+    res.setHeader('Content-Security-Policy',localPageCsp.replace("frame-ancestors 'none'","frame-ancestors "+crmParentOrigin));
+    res.removeHeader('X-Frame-Options');
+    const session=await authenticate(request,res,{optional:true});
+    if (!session) {
+      res.writeHead(401,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+      return res.end('<!doctype html><html lang="id"><title>Masuk ke TAGTOG</title><main><h1>Sesi TAGTOG berakhir</h1><p>Masuk kembali ke Portal TAGTOG dengan akun kantor, lalu buka kembali impor proyek di CRM.</p></main></html>');
+    }
+    return serve(res,'crm-project-import.html',{crmParentOrigin});
+  }
   async function serveCrmEventSync(request,res,url) {
     if(request.method!=='GET')throw new HttpError(405,'Method not allowed.');
     const entry=crmHandoff(url,true);
@@ -1476,6 +1528,20 @@ function createPortalServer(options={}) {
     try {
       if (request.headers.host!==new URL(config.portalOrigin).host) throw new HttpError(400,'Open the configured local TAGTOG address.');
       const url=new URL(request.url,config.portalOrigin); const pathname=url.pathname;
+      if (pathname==='/integrasi/crm/proyek-pms') return await serveProjectImport(request,res,url);
+      if (pathname.startsWith('/api/project-import/')) {
+        const session=await authenticate(request,res);
+        if (request.method==='GET' && pathname==='/api/project-import/projects') {
+          return json(res,200,await projectImport.projects(session,projectImportClient(url)));
+        }
+        if (request.method==='POST' && ['/api/project-import/preview','/api/project-import/apply'].includes(pathname)) {
+          assertOrigin(request);assertCsrf(request,session);
+          if (url.searchParams.size) throw new HttpError(400,'Gunakan pilihan proyek di dalam permintaan.');
+          const body=await readJson(request,1024);
+          return json(res,200,pathname.endsWith('/preview') ? await projectImport.preview(session,body) : await projectImport.apply(session,body));
+        }
+        throw new HttpError(404,'Pilihan impor proyek tidak ditemukan.');
+      }
       if(pathname==='/integrations/crm-event')return await serveCrmEventSync(request,res,url);
       if (pathname==='/pengaturan' && applicationSettingsEnabled) {
         if (request.method!=='GET') throw new HttpError(405,'Method not allowed.');
@@ -1573,6 +1639,7 @@ function createPortalServer(options={}) {
           }
           if(sessions.size>=1000)throw new HttpError(503,'The portal is busy. Try again shortly.');
           if(privateSyncApps)session.passwordAuthenticated=true;
+          if(config.projectImport)session.projectImportSubject=session.user.id;
           sessions.set(id,session);setCookie(res,id);return json(res,200,{user:session.user,returnTo:pageAfterLogin(body.returnTo,session.user)});
         } catch(error) {
           rejected=error instanceof HttpError&&[400,401,403,404,413,415,422].includes(error.status);

@@ -40,4 +40,36 @@ To create a company and its first owner in one action, set `portal.officeOwnerOn
 
 For local deployments where multiple offices use the same native backend and database per product, set `portal.sharedOfficeApps` to the enabled product IDs (for example, `["pms","crm","ems"]`). The corresponding confidential clients in IAM use `sharedOffices: true` and the native backends must enforce the office returned by IAM. The portal checks the member's current office, product entitlement, client ID and callback at launch.
 
-Manual sync can be enabled for selected pilot offices through `portal.sharedOfficeSync` in the private configuration. Set its `owner` to `tagtog-data-sync-20261104`, specify a private writable `stateDirectory` for job history, and add one `companies` entry per enabled office. Each entry has a numeric `companyId` and an `apps` object keyed by `pms`, `ems` and `crm`. Each app supplies its registered `clientId`, `secret`, `callbackUri`, `frontendUrl`, `apiUrl` and the office-specific `datasetId` from its native database. EMS and CRM each require their own `connectorSecret` per office. Keep these credentials outside Git. Owners can start manual sync from **Events → Sync PMS Events** in CRM.
+Manual sync can be enabled for selected pilot offices through `portal.sharedOfficeSync` in the private configuration. Set its `owner` to `tagtog-data-sync-20261104`, specify a private writable `stateDirectory` for job history, and add one `companies` entry per enabled office. Each entry has a numeric `companyId` and an `apps` object keyed by `pms`, `ems` and `crm`. Each app supplies its registered `clientId`, `secret`, `callbackUri`, `frontendUrl`, `apiUrl` and the office-specific `datasetId` from its native database. EMS and CRM each require their own `connectorSecret` per office. Keep these credentials outside Git. Members with access to all three products can start this workflow from the portal integration page at `/integrations`.
+
+### Import a PMS project into a CRM event on a local clone
+
+Set the project's **Add-on** field in PMS and save the project. Open **CRM → Events → Sync PMS Events**, select a project, and choose the CRM destination (**Company** or **Participant**). The picker shows accessible projects with an add-on and importable names and dates. Review the project name, dates and add-on, then confirm. CRM records the package in the event notes and uses the source dataset and project ID to find the same event on a later import.
+
+Use PMS and CRM builds that expose `/api/integrations/tagtog/project-import`. Add `projectImport` under `portal` in the private configuration loaded at startup. Each enrolled office has its own native dataset UUIDs and CRM signing key. Replace every placeholder in this example with the values from the local office's native configuration.
+
+```json
+{
+  "projectImport": {
+    "companies": [{
+      "companyId": 101,
+      "apps": {
+        "pms": {
+          "clientId": "pms-example",
+          "apiUrl": "http://127.0.0.1:8182",
+          "datasetId": "<office PMS dataset UUID>",
+          "connectorSecret": "<office PMS read signing key>"
+        },
+        "crm": {
+          "clientId": "crm-example",
+          "apiUrl": "http://127.0.0.1:8186",
+          "datasetId": "<office CRM dataset UUID>",
+          "connectorSecret": "<office CRM connector signing key>"
+        }
+      }
+    }]
+  }
+}
+```
+
+Each `clientId` must match the application's IAM registration in the portal catalog. Use the loopback HTTP backend origin registered for that client, including its port. For a launch-only client with a separate private backend, register that origin under `portal.nativeApplicationProfiles`. With the office's PMS read signing key configured, an active CRM admin can import eligible projects across that office. Portal checks the signed-in member's CRM access, native CRM role and the office's active CRM and PMS package before reading projects. The PMS key must match the office's private native reader configuration. Members using personal PMS access continue to see projects permitted by PMS. CRM checks event-management access on preview and save.

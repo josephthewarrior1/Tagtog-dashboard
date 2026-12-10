@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="crm-parent-origin" content="{{CRM_PARENT_ORIGIN}}">
+  <title>Sync PMS Events</title>
+  <link rel="stylesheet" href="/crm-event-sync.css">
+  <link rel="stylesheet" href="/crm-project-import.css">
+  <script src="/crm-project-import.js" defer></script>
+</head>
+<body>
+  <main>
+    <form id="project-form">
+      <label>Proyek PMS dengan add-on
+        <select id="project" required disabled><option value="">Pilih proyek</option></select>
+      </label>
+      <label>Jenis database event di CRM
+        <select id="database" required disabled>
+          <option value="">Pilih jenis database</option>
+          <option value="COMPANY">Database Perusahaan</option>
+          <option value="PARTICIPANT">Database Peserta</option>
+        </select>
+      </label>
+      <button id="preview" type="submit" disabled>Tinjau event CRM</button>
+    </form>
+    <p id="notice" role="status" aria-live="polite">Memuat proyek PMS…</p>
+    <button id="reload" class="secondary" type="button" hidden>Muat ulang proyek</button>
+    <section id="review" aria-labelledby="review-title" hidden>
+      <h2 id="review-title" tabindex="-1">Pratinjau event CRM</h2>
+      <p id="action"></p>
+      <dl>
+        <div class="event-name"><dt>Nama event dari PMS</dt><dd id="project-name"></dd></div>
+        <div><dt>Tanggal mulai</dt><dd id="date-start"></dd></div>
+        <div><dt>Tanggal selesai</dt><dd id="date-end"></dd></div>
+        <div><dt>Add-on proyek dari PMS</dt><dd id="project-addon"></dd></div>
+        <div><dt>Jenis database</dt><dd id="database-name"></dd></div>
+      </dl>
+      <button id="apply" type="button" disabled>Konfirmasi impor</button>
+    </section>
+  </main>
+</body>
+</html>

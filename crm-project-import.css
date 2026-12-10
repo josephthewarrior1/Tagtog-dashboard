@@ -1,0 +1,8 @@
+form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+form button { grid-column: 1 / -1; justify-self: start; }
+#action { margin: 2px 0 12px; color: #41536a; }
+dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin: 0; padding: 14px; background: #f4f7fb; border-radius: 8px; }
+.event-name { grid-column: 1 / -1; }
+dt { color: #506176; font-size: 13px; }
+dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+@media (max-width: 480px) { form { grid-template-columns: minmax(0, 1fr); } }
