@@ -15,7 +15,8 @@ const localWorkspaces = new Map([
 const livePms = { key: 'pms', label: 'PMS', origin: 'https://pms.tagtog.id', pane: '/admin/tagtog-settings' };
 const liveCrm = ['https://crm.tagtog.id', 'https://crm-staging.tagtog.id']
   .map(origin => ({ key: 'crm', label: 'CRM', origin, pane: '/tagtog/settings' }));
-const liveEms = { key: 'ems', label: 'EMS', origin: 'https://ems-staging.tagtog.id', pane: '/tagtog/settings' };
+const liveEms = ['https://ems.tagtog.id', 'https://ems-staging.tagtog.id']
+  .map(origin => ({ key: 'ems', label: 'EMS', origin, pane: '/tagtog/settings' }));
 
 function embeddedSettingsEnabled(config) {
   return (localWorkspaces.has(config.portalOrigin) && config.localAppSettings === true)
@@ -34,8 +35,9 @@ function settingsApplications(config, entitlements, { pmsAdmin = false, crmAdmin
   const isEntitled = route => entitlements.some(app =>
     app.id === route.key && app.frontendUrl === route.origin);
   const crmRoute = liveCrm.find(isEntitled);
+  const emsRoute = liveEms.find(isEntitled);
   const offered = config.portalOrigin === liveWorkspace
-    ? [livePms, ...(crmRoute ? [crmRoute] : []), liveEms]
+    ? [livePms, crmRoute, emsRoute].filter(Boolean)
     : localRoutes;
   return offered.filter(route => allowed[route.key] && isEntitled(route));
 }
@@ -63,7 +65,8 @@ function composeSettingsPage(template, applications, { officeUsers = false } = {
         <h1 id="application-settings-title">Pengaturan</h1>
         ${officeUsers ? '<a class="secondary-button application-settings-office" href="/office">Pengguna Kantor</a>' : ''}
       </div>
-      ${tabs ? `<div class="application-settings-tabs" role="tablist" aria-label="Aplikasi">${tabs}</div>` : ''}
+      ${tabs ? `<div class="application-settings-tabs" role="tablist" aria-label="Aplikasi">${tabs}</div>` :
+        '<p>Pengaturan aplikasi muncul ketika akunmu memiliki izin admin di aplikasi tersebut.</p>'}
       ${panels}
     </section>`);
 }

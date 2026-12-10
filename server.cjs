@@ -256,6 +256,17 @@ function createPortalServer(options={}) {
     if (!['http:','https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error('Invalid '+name);
     config[name]=parsed.origin;
   }
+  const canonicalEmsOrigin='https://ems.tagtog.id';
+  let emsScopeRelay=null;
+  if (config.emsScopeRelayUrl!==undefined) {
+    const parsed=new URL(config.emsScopeRelayUrl);
+    if (config.portalOrigin!=='https://portal.tagtog.id' || parsed.protocol!=='http:' ||
+        !/^172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(parsed.hostname) ||
+        !parsed.port || config.emsScopeRelayUrl!==parsed.origin) {
+      throw new Error('Invalid private EMS scope relay');
+    }
+    emsScopeRelay=parsed.origin;
+  }
   const applicationSettingsEnabled=embeddedSettingsEnabled(config);
   const directoryBridges = new Map();
   if (config.directoryPilots !== undefined && !Array.isArray(config.directoryPilots)) {
@@ -705,7 +716,8 @@ function createPortalServer(options={}) {
         codeChallengeMethod:'S256',
       }});
       if (typeof authorization?.code!=='string'||!/^[A-Za-z0-9_-]{32,256}$/.test(authorization.code)) return null;
-      const result=await upstream(app.frontendUrl,'/api/tagtog/scanner-access',{method:'POST',timeoutMs:3500,
+      const scopeOrigin=emsScopeRelay && app.frontendUrl===canonicalEmsOrigin ? emsScopeRelay : app.frontendUrl;
+      const result=await upstream(scopeOrigin,'/api/tagtog/scanner-access',{method:'POST',timeoutMs:3500,
         body:{code:authorization.code,codeVerifier:verifier}});
       return sessions.get(session.id)===session && !session.signingOut &&
         activeCompany(session.user)===app.companyId ? result : null;

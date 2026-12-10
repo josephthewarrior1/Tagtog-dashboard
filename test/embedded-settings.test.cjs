@@ -52,12 +52,22 @@ test('live PMS settings require explicit enablement, the canonical workspace, an
 
 test('the live EMS tab requires the clone origin, explicit enablement and native admin access', () => {
   const live = { portalOrigin: 'https://portal.tagtog.id', emsSettingsEmbedEnabled: true, pmsSettingsEmbedEnabled: true };
-  const ems = { id: 'ems', frontendUrl: 'https://ems-staging.tagtog.id' };
+  const ems = { id: 'ems', frontendUrl: 'https://ems.tagtog.id' };
+  const staging = { ...ems, frontendUrl: 'https://ems-staging.tagtog.id' };
+  const rights = { emsAdmin: true };
   const pms = { id: 'pms', frontendUrl: 'https://pms.tagtog.id' };
-  assert.deepEqual(settingsApplications(live, [ems, pms], { ...pmsRights, emsAdmin: true }).map(app => app.key), ['pms', 'ems']);
+  const offered = settingsApplications(live, [ems, pms], { ...pmsRights, ...rights });
+  assert.deepEqual(offered.map(app => app.key), ['pms', 'ems']);
+  assert.deepEqual(settingsApplications(live, [staging], rights).map(app => app.origin), [staging.frontendUrl]);
+  assert.deepEqual(settingsApplications(live, [staging, ems], rights).map(app => app.origin), [ems.frontendUrl]);
   assert.deepEqual(settingsApplications(live, [ems]), []);
-  assert.deepEqual(settingsApplications(live, [{ ...ems, frontendUrl: 'https://admin.ems.kimcommunication.com' }], { emsAdmin: true }), []);
-  assert.deepEqual(settingsApplications({ ...live, emsSettingsEmbedEnabled: false }, [ems], { emsAdmin: true }), []);
+  assert.deepEqual(settingsApplications(live, [{ ...ems, frontendUrl: 'https://admin.ems.kimcommunication.com' }], rights), []);
+  assert.deepEqual(settingsApplications({ ...live, emsSettingsEmbedEnabled: false }, [ems], rights), []);
+  const template = readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+  assert.match(composeSettingsPage(template, offered), /https:\/\/ems\.tagtog\.id\/api\/tagtog\/start\?returnTo=%2Ftagtog%2Fsettings/);
+  const officeUserPage = composeSettingsPage(template, [], { officeUsers: true });
+  assert.match(officeUserPage, /Pengaturan aplikasi muncul ketika akunmu memiliki izin admin/);
+  assert.doesNotMatch(officeUserPage, /<iframe/);
 });
 
 test('CRM settings require explicit embed configuration and current native admin access', () => {
