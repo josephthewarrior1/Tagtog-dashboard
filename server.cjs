@@ -28,6 +28,7 @@ const {activeEms,createPackageEmsSetup}=require('./package-ems-setup.cjs');
 const {createAccountActivation,validateActivationConfig}=require('./account-activation.cjs');
 const {createLoginThrottle,loginSource}=require('./login-throttle.cjs');
 const {readPrivateHexKey}=require('./private-key-file.cjs');
+const {createPortalSessions}=require('./portal-sessions.cjs');
 const localPageCsp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 const defaultIamTimeoutMs=8000;
 const maxModernLoginTimeoutMs=50000;
@@ -379,7 +380,7 @@ function createPortalServer(options={}) {
   const aiQuota=config.aiQuota?createAiQuotaService({stateDirectory:config.aiQuota.stateDirectory,allowedBaseUrls:config.aiQuota.allowedBaseUrls,fetch:config.fetch}):null;
   const aiHttp=createAiHttp({settings:config.aiQuota,catalog:config.applicationCatalog,iamOrigin:config.iamBaseUrl,fetch:config.fetch,service:aiQuota});
   const secure=new URL(config.portalOrigin).protocol==='https:';
-  const sessions=new Map();
+  const sessions=createPortalSessions(config.sessionStore,[routing.modern,routing.legacy]);
   const loginThrottle=createLoginThrottle({limited:()=>new HttpError(429,'Too many sign-in attempts. Wait one minute.')});
   const passwordChangeThrottle=createLoginThrottle({limited:()=>new HttpError(429,'Terlalu banyak percobaan. Coba lagi dalam satu menit.')});
   const serviceAuth=createServiceAuth({settings:config.backgroundSync||null,catalog:config.applicationCatalog,syncSettings:config.dataSync||null,iamOrigin:config.iamBaseUrl,fetch:config.fetch});
@@ -396,6 +397,15 @@ function createPortalServer(options={}) {
   const backgroundWorker=createBackgroundWorker({store:backgroundStore,lockDirectory:config.backgroundSync?.stateDirectory||null,execute:async(row,guard)=>dataSync.backgroundRun(serviceAuth.session(row.companyId,row.scope),row.scope,guard)});
   function setCookie(res, id, ttl=Math.floor(config.sessionTtlMs/1000)) { res.setHeader('Set-Cookie',`tagtog_session=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ttl}${secure?'; Secure':''}`); }
   function clearCookie(res) {setCookie(res,'',0);}
+  function writeSessions(write) {
+    try {return write();}
+    catch {throw new HttpError(503,'Penyimpanan sesi TAGTOG sedang tidak tersedia. Coba lagi sebentar.');}
+  }
+  function removeSessions(predicate) {
+    const closing=[...sessions].filter(([,session])=>predicate(session));
+    writeSessions(()=>sessions.deleteMany(closing.map(([id])=>id)));
+    for(const [,session] of closing)session.signingOut=true;
+  }
   function assertOrigin(request) {if (request.headers.origin!==config.portalOrigin) throw new HttpError(403,'This request must come from the TAGTOG portal.');}
   function assertCsrf(request, session, expected=session.csrfToken) {
     const supplied=String(request.headers['x-csrf-token']||'');
@@ -529,11 +539,18 @@ function createPortalServer(options={}) {
     return result;
   }
   async function refresh(session,force=false) {
+    if (session.tokensAwaitingSave) {
+      writeSessions(()=>sessions.save(session));
+      session.tokensAwaitingSave=false;
+    }
     if (!force && session.accessExpiresAt>Date.now()+30000) return;
     if (!session.refreshing) session.refreshing=(async()=>{
       const result=await upstream(session.issuer,'/api/auth/refresh',{method:'POST',body:{refreshToken:session.refreshToken}});
       if (!result?.accessToken || !result.refreshToken || !Number.isFinite(result.expiresIn)) throw new HttpError(502,'The sign-in service returned an invalid session.');
       session.accessToken=result.accessToken; session.refreshToken=result.refreshToken; session.accessExpiresAt=Date.now()+result.expiresIn*1000;
+      session.tokensAwaitingSave=true;
+      writeSessions(()=>sessions.save(session));
+      session.tokensAwaitingSave=false;
     })().finally(()=>{session.refreshing=null;});
     return session.refreshing;
   }
@@ -577,9 +594,9 @@ function createPortalServer(options={}) {
   }
   async function authenticate(request,res,{optional=false,admin=false,allowPasswordSetup=false}={}) {
     const id=cookieValue(request); const session=sessions.get(id);
-    if (!session || session.signingOut || session.expiresAt<=Date.now()) {sessions.delete(id);if(id)clearCookie(res);if(optional)return null;throw new HttpError(401,'Please sign in to TAGTOG.');}
-    try {session.user=await identity(session);} catch(error) {if(error.status===401 || error.status===403){sessions.delete(id);clearCookie(res);if(optional)return null;}throw error;}
-    if (sessions.get(id)!==session || session.signingOut || session.user?.status!=='ACTIVE') {sessions.delete(id);clearCookie(res);if(optional)return null;throw new HttpError(401,'Your account is not active.');}
+    if (!session || session.signingOut || session.expiresAt<=Date.now()) {writeSessions(()=>sessions.delete(id));if(id)clearCookie(res);if(optional)return null;throw new HttpError(401,'Please sign in to TAGTOG.');}
+    try {session.user=await identity(session);} catch(error) {if(error.status===401 || error.status===403){writeSessions(()=>sessions.delete(id));clearCookie(res);if(optional)return null;}throw error;}
+    if (sessions.get(id)!==session || session.signingOut || session.user?.status!=='ACTIVE') {writeSessions(()=>sessions.delete(id));clearCookie(res);if(optional)return null;throw new HttpError(401,'Your account is not active.');}
     if (session.user.passwordChangeRequired===true && !allowPasswordSetup) {
       throw new HttpError(403,'Ganti password sementara sebelum membuka TAGTOG.','PASSWORD_CHANGE_REQUIRED');
     }
@@ -1092,12 +1109,7 @@ function createPortalServer(options={}) {
     } finally { attempt.finish(rejected); }
   }
   function revokePortalSessions(issuer,userId) {
-    for (const [id,item] of sessions) {
-      if (item.issuer===issuer&&item.user.id===userId) {
-        item.signingOut=true;
-        sessions.delete(id);
-      }
-    }
+    removeSessions(item=>item.issuer===issuer&&item.user.id===userId);
   }
   async function changeOwnPassword(request,res,url) {
     if (request.method!=='POST') throw new HttpError(405,'Method not allowed.');
@@ -1652,7 +1664,7 @@ function createPortalServer(options={}) {
           if(sessions.size>=1000)throw new HttpError(503,'The portal is busy. Try again shortly.');
           if(privateSyncApps)session.passwordAuthenticated=true;
           if(config.projectImport)session.projectImportSubject=session.user.id;
-          sessions.set(id,session);setCookie(res,id);return json(res,200,{user:session.user,returnTo:pageAfterLogin(body.returnTo,session.user)});
+          writeSessions(()=>sessions.set(id,session));setCookie(res,id);return json(res,200,{user:session.user,returnTo:pageAfterLogin(body.returnTo,session.user)});
         } catch(error) {
           rejected=error instanceof HttpError&&[400,401,403,404,413,415,422].includes(error.status);
           throw error;
@@ -1739,9 +1751,8 @@ function createPortalServer(options={}) {
         if(!session){clearCookie(res);return json(res,200,{signedOut:true});}
         assertCsrf(request,session);
         const subject=String(session.user.id);
-        const closing=[...sessions.entries()].filter(([,item])=>item.issuer===session.issuer&&String(item.user.id)===subject);
         const closeApplications=hasWorkspaceApplications&&!legacySession(session)&&session.user.passwordChangeRequired!==true;
-        for(const [,item] of closing)item.signingOut=true;
+        removeSessions(item=>item.issuer===session.issuer&&String(item.user.id)===subject);
         try {
           if(closeApplications)await iam(session,'/api/sso/logout',{method:'POST',body:{}});
           await upstream(session.issuer,'/api/auth/logout',{method:'POST',body:{refreshToken:session.refreshToken}});
@@ -1751,7 +1762,7 @@ function createPortalServer(options={}) {
             :'Signed out of TAGTOG. IAM sign-out could not be confirmed; contact your administrator.';
           throw new HttpError(503,message);
         }
-        finally{for(const [id] of closing)sessions.delete(id);clearCookie(res);}
+        finally{clearCookie(res);}
         return json(res,200,{signedOut:true,...(session.officeCompanyId?{loginPath:officeLoginPath(session.officeCompanyId)}:{})});
       }
       if (pathname==='/sso/authorize' && request.method==='GET') {
@@ -2154,7 +2165,16 @@ function createPortalServer(options={}) {
       res.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});res.end(message);
     }
   });
-  const cleanup=setInterval(()=>{const now=Date.now();for(const[id,session]of sessions)if(session.expiresAt<=now)sessions.delete(id);loginThrottle.prune();passwordChangeThrottle.prune();},60000);cleanup.unref();server.on('listening',()=>{if(config.backgroundSync)backgroundWorker.start();});server.on('close',()=>{clearInterval(cleanup);packageEmsSetup?.close();backgroundWorker.close();dataSync.close();});
+  const cleanup=setInterval(()=>{
+    const now=Date.now();
+    const expired=[...sessions].filter(([,session])=>session.expiresAt<=now).map(([id])=>id);
+    try {sessions.deleteMany(expired);} catch { /* Authentication still checks expiry. Retry cleanup on the next tick. */ }
+    loginThrottle.prune();
+    passwordChangeThrottle.prune();
+  },60000);
+  cleanup.unref();
+  server.on('listening',()=>{if(config.backgroundSync)backgroundWorker.start();});
+  server.on('close',()=>{clearInterval(cleanup);packageEmsSetup?.close();backgroundWorker.close();dataSync.close();sessions.close();});
   return server;
 }
 class ConfigFileError extends Error {}
@@ -2237,6 +2257,15 @@ async function loadConfig(environment = process.env) {
   if (portal.officeLoginLookupKeyFile!==undefined) {
     try { await readPrivateHexKey(portal.officeLoginLookupKeyFile); }
     catch { throw new ConfigFileError('The office sign-in key file is invalid or unreadable.'); }
+  }
+  if (portal.sessionStore!==undefined) {
+    const {file,keyFile}=portal.sessionStore||{};
+    if (typeof file!=='string' || !path.isAbsolute(file) ||
+        typeof keyFile!=='string' || !path.isAbsolute(keyFile)) {
+      throw new ConfigFileError('The Portal session store requires an absolute database and key file path.');
+    }
+    try {portal.sessionStore={file,key:Buffer.from(await readPrivateHexKey(keyFile),'hex')};}
+    catch {throw new ConfigFileError('The Portal session encryption key is invalid or unreadable.');}
   }
   return portal;
 }
