@@ -8,8 +8,8 @@ const viewVersion = 'content-v1';
 const nameAction = /^\/directory\/companies\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/name$/;
 const decisionAction = /^\/directory\/review\/crm-\d{1,20}-pms-\d{1,20}\/decision$/;
 
-const isDirectoryPage = pathname => ['/directory', '/directory/', '/directory/review'].includes(pathname);
-const isDirectoryAction = pathname => nameAction.test(pathname) || decisionAction.test(pathname);
+const isDirectoryPage = pathname => ['/directory', '/directory/', '/directory/review', '/directory/new'].includes(pathname);
+const isDirectoryAction = pathname => pathname === '/directory/companies/new' || nameAction.test(pathname) || decisionAction.test(pathname);
 
 function composeDirectoryPage(template, content) {
   const body = '<body class="workspace-page" data-session-state="loading">';
@@ -29,14 +29,17 @@ function createDirectoryBridge({pilot, portalOrigin, fetch, HttpError}) {
   if (pilot === undefined) return null;
   const portalUrl = new URL(portalOrigin);
   const directoryOrigin = new URL(pilot?.origin ?? defaultDirectoryOrigin);
+  const allowedPortal = pilot?.live === true
+    ? portalUrl.origin === 'https://portal.tagtog.id' && pilot.companyId === 1
+    : portalUrl.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(portalUrl.hostname);
   if (
-    portalUrl.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(portalUrl.hostname) ||
+    !allowedPortal ||
     directoryOrigin.protocol !== 'http:' || directoryOrigin.hostname !== '127.0.0.1' ||
     !directoryOrigin.port || directoryOrigin.href !== directoryOrigin.origin + '/' ||
     portalUrl.origin === directoryOrigin.origin || !pilot || !Number.isSafeInteger(pilot.companyId) || pilot.companyId < 1 ||
     typeof pilot.key !== 'string' || !/^[0-9a-f]{64}$/.test(pilot.key)
   ) {
-    throw new Error('Invalid local Directory pilot configuration');
+    throw new Error('Invalid Directory bridge configuration');
   }
 
   async function readForm(request) {
@@ -78,7 +81,7 @@ function createDirectoryBridge({pilot, portalOrigin, fetch, HttpError}) {
       headers.Origin = portalOrigin;
     }
 
-    const unavailable = () => new HttpError(502, 'Direktori Perusahaan lokal sedang tidak tersedia.');
+    const unavailable = () => new HttpError(502, 'Direktori Perusahaan sedang tidak tersedia.');
     let response;
     try {
       response = await fetch(directoryOrigin.origin + url.pathname + url.search, {

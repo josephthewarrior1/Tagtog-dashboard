@@ -1,9 +1,13 @@
 import { DatabaseSync } from 'node:sqlite'
+import { randomUUID } from 'node:crypto'
 import { openDirectoryReview } from './directory-review-store.mjs'
+
+const companyNameKey = value => value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase()
 
 export function openDirectoryStore(database, tenant, candidates) {
   const db = new DatabaseSync(database)
   db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000')
+  db.function('directory_name_key', { deterministic: true }, companyNameKey)
   db.exec('BEGIN IMMEDIATE')
   try {
     const columns = db.prepare('PRAGMA table_info(directory_companies)').all()
@@ -51,6 +55,20 @@ export function openDirectoryStore(database, tenant, candidates) {
   const sourceIds = db.prepare(`
     SELECT l.legacy_id AS id ${managedLinks} ORDER BY l.legacy_id
   `)
+  const findSourceIds = db.prepare(`
+    SELECT l.legacy_id AS id ${managedLinks}
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(?) AS term
+        WHERE instr(lower(c.display_name), lower(term.value)) = 0
+          AND NOT EXISTS (
+            SELECT 1 FROM company_source_links AS alias
+            WHERE alias.tenant_key = c.tenant_key
+              AND alias.directory_company_id = c.directory_company_id
+              AND instr(lower(alias.original_name), lower(term.value)) > 0
+          )
+      )
+      ORDER BY l.legacy_id LIMIT ?
+  `)
   const bySource = db.prepare(`
     SELECT c.directory_company_id AS id, c.display_name AS displayName ${managedLinks}
       AND l.legacy_id = ?
@@ -87,6 +105,22 @@ export function openDirectoryStore(database, tenant, candidates) {
   const getCompany = db.prepare(`
     SELECT directory_company_id AS id, display_name AS displayName, display_name_version AS version
       FROM directory_companies WHERE tenant_key = ? AND directory_company_id = ?
+  `)
+  const findCompanyNames = db.prepare(`
+    SELECT c.directory_company_id AS id, c.display_name AS displayName
+      FROM directory_companies AS c
+     WHERE c.tenant_key = ? AND (
+       directory_name_key(c.display_name) = ? OR EXISTS (
+         SELECT 1 FROM company_source_links AS l
+          WHERE l.tenant_key = c.tenant_key AND l.directory_company_id = c.directory_company_id
+            AND directory_name_key(l.original_name) = ?
+       )
+     )
+     ORDER BY c.display_name COLLATE NOCASE, c.directory_company_id
+  `)
+  const insertProfile = db.prepare(`
+    INSERT INTO directory_companies (tenant_key, directory_company_id, display_name, profile_status)
+    VALUES (?, ?, ?, 'pilot')
   `)
   const searchCompanyReferences = db.prepare(`
     SELECT c.directory_company_id AS id, c.display_name AS displayName
@@ -143,7 +177,27 @@ export function openDirectoryStore(database, tenant, candidates) {
     }
   }
 
+  function createCompany(displayName) {
+    const key = companyNameKey(displayName)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const matches = findCompanyNames.all(tenant, key, key)
+      if (matches.length) {
+        db.exec('COMMIT')
+        return { status: 'duplicate', matches }
+      }
+      const id = randomUUID()
+      insertProfile.run(tenant, id, displayName)
+      db.exec('COMMIT')
+      return { status: 'created', id }
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   return {
+    close: () => db.close(),
     list: () => listRows.all(tenant).map(enrich),
     browse,
     searchCompanyReferences: (query, limit) => {
@@ -159,7 +213,10 @@ export function openDirectoryStore(database, tenant, candidates) {
       return row ? enrich(row) : null
     },
     listSourceIds: (app, dataset, entity) => sourceIds.all(tenant, app, dataset, entity).map(row => row.id),
+    findSourceIds: (app, dataset, entity, terms, limit) =>
+      findSourceIds.all(tenant, app, dataset, entity, JSON.stringify(terms), limit).map(row => row.id),
     review,
     rename,
+    createCompany,
   }
 }

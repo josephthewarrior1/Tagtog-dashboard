@@ -32,6 +32,7 @@ body[data-workspace-view="directory"] #main-content > .content-wrap > :not(.comp
   font-weight: 400;
 }
 .company-directory-view .directory-count { margin: 14px 0 10px; color: var(--muted); }
+.company-directory-view .directory-add { margin-bottom: 14px; }
 .company-directory-view .directory-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; color: var(--muted); }
 .company-directory-view .directory-back { display: inline-block; margin-bottom: 14px; color: var(--accent-strong); font-weight: 650; }
 
@@ -107,6 +108,8 @@ body[data-workspace-view="directory"] #main-content > .content-wrap > :not(.comp
 .company-directory-view .directory-companies .form-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .company-directory-view .directory-companies .notice { margin-top: 8px; color: #1a6345; font-size: .85rem; }
 .company-directory-view .directory-companies .error { color: #8f2435; font-size: .85rem; }
+.company-directory-view .directory-existing { margin: 0; padding-inline-start: 20px; }
+.company-directory-view .directory-existing a { color: var(--accent-strong); text-decoration: underline; }
 
 @media (max-width: 630px) {
   .company-directory-view .directory-filters { grid-template-columns: minmax(0, 1fr) auto; }

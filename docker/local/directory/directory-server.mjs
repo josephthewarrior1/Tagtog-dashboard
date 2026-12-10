@@ -10,13 +10,17 @@ const configFile = process.env.TAGTOG_DIRECTORY_LOCAL_CONFIG
 if (!configFile) throw new Error('Set the local Directory configuration file')
 const localConfig = JSON.parse(readFileSync(configFile, 'utf8'))
 const { port, tenant, companyId } = localConfig
+const live = localConfig.live === true
+const liveAppOrigins = { CRM: 'https://crm.tagtog.id', PMS: 'https://pms.tagtog.id' }
 if (!Number.isInteger(port) || port < 1024 || port > 65535 ||
     !tenant || !localConfig.database || !localConfig.candidates || !localConfig.sources || !localConfig.appOrigins ||
     (companyId !== undefined && (!Number.isSafeInteger(companyId) || companyId < 1)) ||
+    (live && companyId !== 1) ||
     !/^[a-f0-9]{64}$/.test(localConfig.readKey ?? '') ||
     ['CRM', 'PMS'].some(app => !localConfig.sources[app] ||
-      !/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(localConfig.appOrigins[app] ?? ''))) {
-  throw new Error('Invalid local Directory configuration')
+      !(live ? localConfig.appOrigins[app] === liveAppOrigins[app] :
+        /^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(localConfig.appOrigins[app] ?? '')))) {
+  throw new Error('Invalid Directory configuration')
 }
 const hostHeader = host + ':' + port
 const origin = 'http://' + hostHeader
@@ -25,9 +29,10 @@ const directoryView = 'content-v1'
 const portalOrigin = process.env.TAGTOG_DIRECTORY_PORTAL_ORIGIN
 const portalBridge = process.env.TAGTOG_DIRECTORY_BRIDGE_TOKEN
 const portalEnabled = !!(portalOrigin && portalBridge)
-if ((portalOrigin || portalBridge) && (!portalEnabled || !/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(portalOrigin) ||
+const validPortal = live ? portalOrigin === 'https://portal.tagtog.id' : /^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(portalOrigin)
+if ((live || portalOrigin || portalBridge) && (!portalEnabled || !validPortal ||
     !/^[a-f0-9]{64}$/.test(portalBridge))) {
-  throw new Error('Directory Portal bridge requires loopback origin and an explicit local key')
+  throw new Error('Directory Portal bridge requires the configured portal origin and an explicit key')
 }
 const csrfToken = randomBytes(32).toString('hex')
 const maxFormBytes = 4096
@@ -52,6 +57,10 @@ const appOrigins = localConfig.appOrigins
 const companySearchPath = '/api/directory/companies'
 const companyReferencePath = /^\/api\/directory\/companies\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
 const companyReference = ({ id, displayName }) => ({ id, displayName })
+const maxCompanyName = 160
+const cleanCompanyName = value => (value ?? '').trim().normalize('NFC')
+const validCompanyName = value => value !== '' && Array.from(value).length <= maxCompanyName && !/[\p{Cc}\p{Cf}]/u.test(value)
+const invalidCompanyName = 'Isi nama perusahaan 1 sampai 160 karakter tanpa karakter kontrol.'
 
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -64,8 +73,8 @@ function companyCard(profile, state, base) {
   const id = escapeHtml(profile.id)
   const anchor = '#company-' + id
   const home = base || '/'
-  const editing = state.editId === profile.id
   const linkedApps = [...new Set(profile.links.map(link => link.app))]
+  const editing = state.editId === profile.id
   const form = editing ? `
     <form class="name-form" method="post" action="${base}/companies/${id}/name">
       ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` : ''}
@@ -84,6 +93,7 @@ function companyCard(profile, state, base) {
     <div class="company">
       <h2>${escapeHtml(profile.displayName)}</h2>
       ${state.updatedId === profile.id ? '<p class="notice" role="status">Nama perusahaan disimpan.</p>' : ''}
+      ${state.createdId === profile.id ? '<p class="notice" role="status">Perusahaan berhasil ditambahkan.</p>' : ''}
     </div>
     <div class="apps">
       ${linkedApps.map(app => `
@@ -115,7 +125,7 @@ function pendingCount(candidates) {
 
 function companyList(state, base) {
   const home = base || '/'
-  const profileId = state.editId || state.updatedId || state.companyId
+  const profileId = state.editId || state.updatedId || state.createdId || state.companyId
   const focused = profileId ? directory.getProfile(profileId) : null
   if (focused) {
     return `<a class="directory-back" href="${home}">← Semua perusahaan</a>
@@ -141,6 +151,7 @@ function companyList(state, base) {
       ${result.page < result.pages ? `<a class="portal-button secondary" href="${pageUrl(result.page + 1)}">Berikutnya</a>` : ''}
     </nav>` : ''
   return `
+    ${base === portalBase ? `<a class="portal-button primary directory-add" href="${base}/new">Tambah perusahaan</a>` : ''}
     <form class="directory-filters" action="${home}" method="get" role="search" aria-label="Cari di Direktori Perusahaan">
       <label>Nama perusahaan
         <input type="search" name="q" value="${escapeHtml(query)}" placeholder="Cari nama di TAGTOG, CRM, atau PMS" maxlength="160">
@@ -166,10 +177,37 @@ function render(res, status, state = {}) {
   writeDirectory(res, status, {
     tab: 'companies',
     title: 'Direktori Perusahaan',
-    description: 'Cari profil perusahaan dari Companies CRM dan Klien PMS.',
+    description: 'Cari profil perusahaan untuk CRM, PMS, dan EMS.',
     body: companyList(state, base),
     pending: pendingCount(directory.review.list()),
     base,
+  })
+}
+
+function renderNewCompany(res, status, { base, value = '', error, matches = [] }) {
+  const existing = matches.length ? `<ul class="directory-existing">${matches.map(({ id, displayName }) =>
+    `<li><a href="${companyProfileLink(base, escapeHtml(id))}">${escapeHtml(displayName)}</a></li>`).join('')}</ul>` : ''
+  writeDirectory(res, status, {
+    tab: 'companies',
+    title: 'Direktori Perusahaan',
+    pending: pendingCount(directory.review.list()),
+    base,
+    body: `<section class="directory-companies" aria-label="Tambah perusahaan">
+      <article>
+        <h2>Tambah perusahaan</h2>
+        <form class="name-form" method="post" action="${base}/companies/new">
+          ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ''}
+          ${existing}
+          <input type="hidden" name="csrfToken" value="${csrfToken}">
+          <label for="new-company-name">Nama perusahaan</label>
+          <input id="new-company-name" type="text" name="displayName" value="${escapeHtml(value)}" maxlength="${maxCompanyName}" required autofocus>
+          <div class="form-actions">
+            <button type="submit">Simpan perusahaan</button>
+            <a class="cancel-link" href="${base}">Batal</a>
+          </div>
+        </form>
+      </article>
+    </section>`,
   })
 }
 
@@ -232,9 +270,9 @@ async function saveName(req, res, id, context) {
     return render(res, 403, { ...state, error: 'Form perlu dimuat ulang. Coba simpan lagi.' })
   }
 
-  const requestedName = (form.get('displayName') || '').trim().normalize('NFC')
-  if (!requestedName || Array.from(requestedName).length > 160 || /[\p{Cc}\p{Cf}]/u.test(requestedName)) {
-    return render(res, 400, { ...state, error: 'Isi nama perusahaan 1 sampai 160 karakter tanpa karakter kontrol.', value: requestedName.slice(0, 160) })
+  const requestedName = cleanCompanyName(form.get('displayName'))
+  if (!validCompanyName(requestedName)) {
+    return render(res, 400, { ...state, error: invalidCompanyName, value: requestedName.slice(0, maxCompanyName) })
   }
   const versionValue = form.get('version') || ''
   if (!/^\d{1,15}$/.test(versionValue)) {
@@ -246,6 +284,26 @@ async function saveName(req, res, id, context) {
     return render(res, 409, { ...state, error: 'Nama sudah diubah di tab lain. Periksa nama terbaru, lalu coba lagi.' })
   }
   res.writeHead(303, { Location: (context.base || '/') + '?updated=' + id + '#company-' + id })
+  res.end()
+}
+
+async function saveNewCompany(req, res, context) {
+  const form = await postForm(req, res, portalOrigin)
+  if (!form) return
+  const value = cleanCompanyName(form.get('displayName'))
+  if (!sameSecret(form.get('csrfToken'), csrfToken)) {
+    return renderNewCompany(res, 403, { ...context, value, error: 'Form perlu dimuat ulang. Coba simpan lagi.' })
+  }
+  if (!validCompanyName(value)) {
+    return renderNewCompany(res, 400, { ...context, value: value.slice(0, maxCompanyName), error: invalidCompanyName })
+  }
+  const result = directory.createCompany(value)
+  if (result.status === 'duplicate') {
+    return renderNewCompany(res, 409, {
+      ...context, value, matches: result.matches, error: 'Nama ini sudah ada di Direktori. Pilih profil yang tersedia.',
+    })
+  }
+  res.writeHead(303, { Location: portalBase + '?created=' + result.id + '#company-' + result.id })
   res.end()
 }
 
@@ -287,7 +345,7 @@ async function handle(req, res) {
     }
     pathname = requestPath.slice(portalBase.length) || '/'
     context.base = portalBase
-  } else if (portalEnabled && (pathname === '/' || pathname === '/review' ||
+  } else if (portalEnabled && (pathname === '/' || pathname === '/review' || pathname === '/new' ||
       pathname.startsWith('/review/') || pathname.startsWith('/companies/'))) {
     if (req.method !== 'GET') return json(res, 403, { error: 'OpenDirectoryThroughPortal' })
     const location = portalOrigin + portalBase + (pathname === '/' ? '' : pathname) + (query ? '?' + query : '')
@@ -296,10 +354,12 @@ async function handle(req, res) {
   }
   const namePath = /^\/companies\/([0-9a-f-]{36})\/name$/.exec(pathname)
   const decisionPath = /^\/review\/(crm-\d{1,20}-pms-\d{1,20})\/decision$/.exec(pathname)
+  const createPath = pathname === '/companies/new' && context.base === portalBase
   if (req.method === 'POST' && namePath) return saveName(req, res, namePath[1], context)
   if (req.method === 'POST' && decisionPath) return saveDecision(req, res, decisionPath[1], context)
-  if (req.method !== 'GET' || namePath || decisionPath) {
-    res.setHeader('Allow', namePath || decisionPath ? 'POST' : 'GET')
+  if (req.method === 'POST' && createPath) return saveNewCompany(req, res, context)
+  if (req.method !== 'GET' || namePath || decisionPath || createPath) {
+    res.setHeader('Allow', namePath || decisionPath || createPath ? 'POST' : 'GET')
     return json(res, 405, { error: 'MethodNotAllowed' })
   }
   const asset = publicAssets.get(pathname)
@@ -316,11 +376,16 @@ async function handle(req, res) {
       ...context,
       editId: params.get('edit'),
       updatedId: params.get('updated'),
+      createdId: params.get('created'),
       companyId: params.get('company'),
       page: Number.isSafeInteger(page) && page > 0 ? page : 1,
       app: app === 'CRM' || app === 'PMS' ? app : '',
       query: (params.get('q') || '').trim().slice(0, 160),
     })
+  }
+  if (pathname === '/new' && context.base === portalBase) {
+    const value = cleanCompanyName(params.get('name'))
+    return renderNewCompany(res, 200, { ...context, value: validCompanyName(value) ? value : '' })
   }
   if (pathname === '/review') {
     return renderQueue(res, 200, {
@@ -363,7 +428,18 @@ async function handle(req, res) {
     const [, app, entity, legacyId] = sourceIdsPath || sourcePath
     const source = allowedSource[app]
     if (entity === source.entity) {
-      if (sourceIdsPath) return json(res, 200, { ids: directory.listSourceIds(app, source.dataset, entity) })
+      if (sourceIdsPath) {
+        if (!params.has('q') && !params.has('limit')) {
+          return json(res, 200, { ids: directory.listSourceIds(app, source.dataset, entity) })
+        }
+        const search = (params.get('q') ?? '').trim()
+        const limit = Number(params.get('limit') ?? 24)
+        const terms = search ? search.split(/\s+/u) : []
+        if (search.length > 160 || terms.length > 12 || !Number.isInteger(limit) || limit < 1 || limit > 32) {
+          return json(res, 400, { error: 'InvalidCompanySearch' })
+        }
+        return json(res, 200, { ids: directory.findSourceIds(app, source.dataset, entity, terms, limit) })
+      }
       const row = directory.findBySource(app, source.dataset, entity, legacyId)
       if (row) return json(res, 200, row)
     }
