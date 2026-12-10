@@ -5,7 +5,7 @@ const params = new URLSearchParams(location.search);
 const clientId = params.get('crmClientId');
 const crmEventId = Number(params.get('crmEventId'));
 const parentOrigin = document.querySelector('meta[name="crm-parent-origin"]').content;
-const state = { session: null, sources: [], source: null, linked: false, preview: null, rows: [], shown: 0, busy: false, jobId: null };
+const state = { session: null, sources: [], source: null, linked: false, setupOnly: false, preview: null, rows: [], shown: 0, busy: false, jobId: null };
 let setup = null;
 const contactLinks = new Map();
 let expiryTimer;
@@ -19,7 +19,7 @@ function signal(type, extra = {}) {
 }
 function controls() {
   el('ems').disabled = state.linked || !state.sources.length || state.busy || !!state.jobId;
-  el('preview').disabled = !state.source || state.busy || !!state.jobId;
+  el('preview').disabled = state.setupOnly || !state.source || state.busy || !!state.jobId;
   el('apply').disabled = state.busy || !!state.jobId || !state.preview?.canApply ||
     !(Date.parse(state.preview.expiresAt) > Date.now());
   el('retry-sources').disabled = state.busy || !!state.jobId;
@@ -57,10 +57,27 @@ function showLinkedSource() {
   el('linked-source').hidden = !state.linked;
   el('source-name').textContent = state.source?.name || 'Sumber belum tersedia';
 }
+function showDestination(result) {
+  el('destination').textContent = 'Event CRM tujuan · ' + (result.eventName || '#' + crmEventId);
+  el('destination').hidden = false;
+}
+function showSetupOnly() {
+  state.setupOnly = true;
+  el('source').hidden = true;
+  el('retry-sources').hidden = true;
+  message('Akun ini dapat mengatur sumber dan izin PIC untuk event ini. PIC yang diberi izin dapat melihat pratinjau dan menarik peserta.');
+}
 function showSources(result) {
   checkCompany(result);
   if (result.eventId !== crmEventId || !Array.isArray(result.sources) || typeof result.linked !== 'boolean'
       || (result.linked && result.sources.length > 1)) throw new Error('Sumber peserta belum dapat dicocokkan dengan event CRM ini.');
+  if (result.setupOnly === true) {
+    if (result.sources.length) throw new Error('Daftar sumber memuat akses yang tidak sesuai.');
+    showDestination(result);
+    state.linked = result.linked;
+    showSetupOnly();
+    return;
+  }
   const ids = new Set();
   const names = new Map();
   for (const item of result.sources) {
@@ -73,8 +90,7 @@ function showSources(result) {
   state.sources = result.sources;
   state.linked = result.linked;
   state.source = state.linked ? state.sources[0] || null : null;
-  el('destination').textContent = 'Event CRM tujuan · ' + (result.eventName || '#' + crmEventId);
-  el('destination').hidden = false;
+  showDestination(result);
   const labels = state.sources.map(item => names.get(item.name) > 1 ? item.name + ' · ' + (item.projectName || 'Proyek PMS #' + item.projectId) : item.name);
   const seen = new Set(), duplicates = new Set();
   for (const label of labels) {
@@ -133,6 +149,10 @@ function renderSetup(result) {
     throw new Error('Daftar sumber atau PIC belum lengkap. Muat ulang pengaturan.');
   }
   setup = result;
+  if (result.setupOnly === true) {
+    showDestination(result);
+    showSetupOnly();
+  }
   el('setup').hidden = false;
   el('setup-form').hidden = false;
   el('setup-retry').hidden = true;
@@ -175,19 +195,20 @@ function renderSetup(result) {
   }
   el('setup-pic-help').textContent = people.size ? 'Hilangkan centang dan simpan untuk mencabut akses PIC pada event ini.' :
     'Belum ada PIC yang ditugaskan. Tambahkan PIC di bagian PIC event di CRM.';
-  if (!settings && !state.sources.length) el('setup').open = true;
+  if (state.setupOnly || !settings && !state.sources.length) el('setup').open = true;
   if (settings && !state.linked) {
     const approved = state.sources.find(s => sourceKey(s.projectId, s.eventId) === fixed);
     state.linked = true;
     state.source = approved || null;
     showLinkedSource();
-    if (!approved) message('Sumber peserta sudah diatur. Akun ini belum bisa melihat peserta dari sumber tersebut.');
+    if (!approved && !state.setupOnly) message('Sumber peserta sudah diatur. Akun ini belum bisa melihat peserta dari sumber tersebut.');
   }
 }
 async function start() {
   const hadSetupAccess = !el('setup').hidden;
   setup = null; el('setup').hidden = true;
-  state.busy = true; state.sources = []; state.source = null; state.linked = false;
+  state.busy = true; state.sources = []; state.source = null; state.linked = false; state.setupOnly = false;
+  el('source').hidden = false;
   contactLinks.clear(); resetPreview(); showLinkedSource();
   el('retry-sources').hidden = true;
   el('ems').replaceChildren(new Option('Pilih event EMS', ''));
@@ -214,7 +235,7 @@ async function start() {
       }
       setup = null;
     }
-    if (sourceResult.status === 'rejected') throw sourceResult.reason;
+    if (sourceResult.status === 'rejected' && !state.setupOnly) throw sourceResult.reason;
   } catch (err) { message(err.message, 'error'); el('retry-sources').hidden = false; }
   finally { state.busy = false; controls(); }
 }
@@ -302,7 +323,7 @@ el('ems').onchange = () => {
 el('more').onclick = addRows;
 el('source').onsubmit = async event => {
   event.preventDefault();
-  if (state.busy || state.jobId || !state.source) return;
+  if (state.setupOnly || state.busy || state.jobId || !state.source) return;
   state.busy = true; resetPreview(); message('Memeriksa peserta EMS…');
   const source = state.source;
   try {

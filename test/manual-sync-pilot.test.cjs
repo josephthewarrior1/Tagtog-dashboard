@@ -130,13 +130,18 @@ function syntheticBridge(assigned=false,fixtureIds={}){
     access:{scope:'WORKSPACE',canSyncCrm:true},attendanceIncluded:true,project:{id:projectId,name:'Synthetic PMS',sourceHash:'b'.repeat(64),links:null}};
   const owned=(app,body)=>({companyId,datasetId:apps[app].datasetId,...body});
   const response=value=>Response.json(value);
+  const assertActor=async session=>{
+    if(!pilot.isActor(session.user,session.passwordAuthenticated))throw new SyncError(403,'Pilot actor required.');
+    return companyId;
+  };
   const bridge=createDataSync({
     settings:pilot.settings,catalog:pilot.catalog,pilot:assigned?null:pilot,crmEventOnly:assigned,
     allowedCrmEventIds:fixtureIds.allowedCrmEventIds,selfServiceSetup:fixtureIds.selfServiceSetup,setupCrmEventIds:fixtureIds.setupCrmEventIds,iamOrigin:'http://127.0.0.1:19821',
     assertAccess:async session=>{
-      if(!pilot.isActor(session.user,session.passwordAuthenticated))throw new SyncError(403,'Pilot actor required.');
-      return companyId;
+      if(fixtureIds.scopedOnly&&!state.actorHasPms)throw new SyncError(403,'No PMS access.');
+      return assertActor(session);
     },
+    assertSetupAccess:fixtureIds.scopedOnly?assertActor:undefined,
     iam:async()=>({code:'test-auth-code'}),
     fetch:async(url,{method='GET',headers,body}={})=>{
       const {origin,pathname}=new URL(url),app=ids.find(id=>origin===apps[id].apiUrl),input=body?JSON.parse(body):null;
@@ -154,28 +159,44 @@ function syntheticBridge(assigned=false,fixtureIds={}){
       if(pathname===`/api/integrations/tagtog/projects/${projectId}`)return response(owned(app,state.project));
       if(app==='ems' && pathname===`/api/integrations/tagtog/projects/${projectId+1}/link`)return Response.json({message:'Not assigned'},{status:403});
       if(pathname.endsWith('/link'))return response(app==='ems'?state.emsLink:state.crmLink);
+      if(fixtureIds.scopedOnly&&app==='ems'&&pathname.startsWith('/api/integrations/tagtog/crm-events/')&&
+        (!pathname.includes(`/${crmEventId}/`)||state.delegateRevoked)){
+        return Response.json({message:'Izin QA tidak tersedia'},{status:403});
+      }
       if(assigned&&app==='ems'&&pathname===`/api/integrations/tagtog/crm-events/${apps.crm.datasetId}/${crmEventId}/setup-sources`){
+        if(fixtureIds.scopedOnly){
+          const scoped={emsEventId,name:state.emsEvent.name,projectId,projectName:state.project.name,
+            startAt:state.emsEvent.startAt,endAt:state.emsEvent.endAt,timezone:state.emsEvent.timezone};
+          return response(owned('ems',{crmEventId,setupOnly:true,allowedPicSubject:String(actorId),sources:[scoped],
+            ...state.scopedSourcesOverride}));
+        }
         if(!state.access.canSyncCrm&&!state.sourceOwner)return Response.json({message:'Izin sumber tidak ada'},{status:403});
         return response(owned('ems',{crmEventId,sources:[{emsEventId,name:state.emsEvent.name,projectId:state.setup?.projectId??null,
           version:state.setup?.version??0}]}));
       }
       if(assigned && app==='ems' && pathname===`/api/integrations/tagtog/crm-events/${apps.crm.datasetId}/${crmEventId}/setup`){
         if(method==='POST'){
-          assert(state.access.canSyncCrm||state.sourceOwner);
+          assert(fixtureIds.scopedOnly||state.access.canSyncCrm||state.sourceOwner);
           assert.equal(input.expectedVersion,state.setup?.version??0);
           assert.equal(input.projectId,projectId);assert.equal(input.emsEventId,emsEventId);
           assert.equal(input.project.timezone,state.emsEvent.timezone);
           const subjects=input.picSubjects.map(Number);
+          if(fixtureIds.scopedOnly){
+            assert.deepEqual(subjects.filter(subject=>subject!==actorId),[]);
+            assert.equal(input.project.name,state.project.name);
+          }
           const version=state.setup?.picSubjects.join(',')===subjects.join(',')?input.expectedVersion:input.expectedVersion+1;
           state.setup={projectId,emsEventId,version,picSubjects:subjects};
           state.emsLink??=owned('ems',{eventId:emsEventId,version:1,clientAccountId:null,managed:false,sourceHash:input.sourceHash});
         }
-        if(!state.access.canSyncCrm&&!state.sourceOwner&&state.setup&&!state.setup.picSubjects.includes(actorId))
+        if(!fixtureIds.scopedOnly&&!state.access.canSyncCrm&&!state.sourceOwner&&state.setup&&!state.setup.picSubjects.includes(actorId))
           return Response.json({message:'Izin PIC dicabut'},{status:403});
-        return response(owned('ems',{crmEventId,setup:state.setup??null}));
+        return response(owned('ems',{crmEventId,setup:state.setup??null,
+          ...(fixtureIds.scopedOnly?{setupOnly:!state.stripSetupOnly}:{})}));
       }
       if(assigned&&app==='crm'&&pathname.endsWith(`/events/${crmEventId}/sync-pics`))
-        return response(owned('crm',{eventId:crmEventId,pics:[{userId:12,name:'Joseph QA',iamSubject:String(actorId)}]}));
+        return response(owned('crm',{eventId:crmEventId,pics:[{userId:12,name:'Joseph QA',iamSubject:String(actorId)},
+          ...(fixtureIds.scopedOnly?[{userId:13,name:'Other QA PIC',iamSubject:String(actorId+1)}]:[])]}));
       if(pathname.endsWith('/links')){
         assert.equal(app,'pms');
         state.project.links={...input,version:1};
@@ -218,6 +239,8 @@ function syntheticBridge(assigned=false,fixtureIds={}){
         ...(assigned?{canSync:true,canBindSource:false}:{}),
         ...(state.crmLink?{pmsProjectId:projectId,emsEventId,pmsDatasetId:apps.pms.datasetId,emsDatasetId:apps.ems.datasetId}:{}),
         ...state.contextOverride}));
+      if(fixtureIds.scopedOnly&&pathname.endsWith(`/events/${crmEventId+1}/context`))
+        return response(owned('crm',{eventId:crmEventId+1,linked:false,canSync:true,canBindSource:true}));
       assert.fail('Unexpected synthetic route '+pathname);
     }
   });
@@ -301,6 +324,61 @@ test('assigned PIC can choose a permitted PMS/EMS pair on an unlinked CRM event,
     assert(!state.requests.some(r=>r.pathname.endsWith('/ensure')||r.pathname.endsWith('/apply')||r.pathname.endsWith('/snapshot')));
     state.contextOverride={};
   }
+});
+
+test('delegated CRM admin can configure only one source and assigned PIC, without visiting PMS or reading participants',async()=>{
+  const {bridge,state,session,pilot}=syntheticBridge(true,{selfServiceSetup:true,scopedOnly:true});
+  state.contextOverride={canBindSource:true};
+  const input={crmClientId:'crm-clone',crmEventId,projectId,emsEventId,picUserIds:[12],expectedVersion:0};
+  const request={...selected,crmEntry:{clientId:'crm-clone',eventId:crmEventId}};
+  assert.equal((await bridge.crmContext(session,'crm-clone',crmEventId,true)).setupOnly,true);
+  const choices=await bridge.crmSetup(session,'crm-clone',crmEventId);
+  assert.equal(choices.setupOnly,true);
+  assert.deepEqual(choices.sources,[{projectId,projectName:state.project.name,eventId:emsEventId,name:state.emsEvent.name}]);
+  assert.deepEqual(choices.pics,[{userId:12,name:'Joseph QA'}]);
+  assert.deepEqual((await bridge.crmSources(session,'crm-clone',crmEventId)).sources,[]);
+  for(const attempt of [
+    ()=>bridge.crmContext(session,'crm-clone',crmEventId+1,true),
+    ()=>bridge.saveCrmSetup(session,{...input,projectId:projectId+1}),
+    ()=>bridge.saveCrmSetup(session,{...input,emsEventId:emsEventId+1}),
+    ()=>bridge.saveCrmSetup(session,{...input,picUserIds:[13]}),
+    ()=>bridge.preview(session,request)
+  ])await assert.rejects(attempt(),error=>error.status===403);
+  assert.equal(state.setup,undefined);
+  assert.deepEqual((await bridge.saveCrmSetup(session,input)).settings.picUserIds,[12]);
+  const app=pilot.settings.companies[0].apps;
+  state.crmLink={companyId,datasetId:app.crm.datasetId,eventId:crmEventId};
+  assert.equal((await bridge.crmContext(session,'crm-clone',crmEventId,true)).projectId,projectId);
+  assert.deepEqual((await bridge.crmSources(session,'crm-clone',crmEventId)).sources,[]);
+  assert.equal((await bridge.crmSetup(session,'crm-clone',crmEventId)).sources.length,1);
+  state.actorHasPms=true;
+  await assert.rejects(bridge.preview(session,request),error=>error.status===403&&/hanya dapat mengatur sumber/.test(error.message));
+  assert.deepEqual((await bridge.crmSources(session,'crm-clone',crmEventId)).sources,[]);
+  assert.equal(state.crmRows.size,0);
+  assert.equal(state.requests.filter(({method,pathname})=>method==='POST'&&pathname.endsWith('/setup')).length,1);
+  assert(!state.requests.some(({app,pathname})=>app==='pms'||app==='ems'&&!pathname.startsWith('/api/integrations/tagtog/crm-events/')));
+});
+
+test('a revoked, ambiguous or changed delegation cannot fall back to general setup access',async()=>{
+  const {bridge,state,session}=syntheticBridge(true,{selfServiceSetup:true,scopedOnly:true});
+  state.contextOverride={canBindSource:true};
+  const input={crmClientId:'crm-clone',crmEventId,projectId,emsEventId,picUserIds:[12],expectedVersion:0};
+  state.scopedSourcesOverride={sources:[{emsEventId,projectId,name:'Test',projectName:'Test',startAt:event.startAt,endAt:event.endAt,timezone:event.timezone},
+    {emsEventId:emsEventId+1,projectId:projectId+1,name:'Outside',projectName:'Outside',startAt:event.startAt,endAt:event.endAt,timezone:event.timezone}]};
+  await assert.rejects(bridge.crmSetup(session,'crm-clone',crmEventId),error=>error.status===502);
+  await assert.rejects(bridge.saveCrmSetup(session,input),error=>error.status===502);
+  state.scopedSourcesOverride={setupOnly:false};
+  assert.equal((await bridge.crmSetup(session,'crm-clone',crmEventId)).canSetup,false);
+  await assert.rejects(bridge.saveCrmSetup(session,input),error=>error.status===403);
+  state.scopedSourcesOverride=undefined;
+  state.stripSetupOnly=true;
+  await assert.rejects(bridge.crmSetup(session,'crm-clone',crmEventId),error=>error.status===403);
+  await assert.rejects(bridge.saveCrmSetup(session,input),error=>error.status===403);
+  state.delegateRevoked=true;
+  assert.equal((await bridge.crmSetup(session,'crm-clone',crmEventId)).canSetup,false);
+  await assert.rejects(bridge.saveCrmSetup(session,input),error=>error.status===403);
+  await assert.rejects(bridge.crmContext(session,'crm-clone',crmEventId,true),error=>error.status===403);
+  assert(!state.requests.some(({app,method,pathname})=>app==='pms'||method==='POST'&&pathname.endsWith('/setup')));
 });
 
 test('only a CRM administrator with native EMS permission can initiate a new PMS-to-EMS binding',async()=>{
@@ -431,7 +509,7 @@ for(const assigned of [false,true])test(assigned
   const [pms,ems,crm]=config.applicationCatalog;
   const pilotEmail='operator@fixture.example.test',outsiderEmail='outsider@fixture.example.test';
   const nativeCalls=[];
-  let nativeCanSync=true;
+  let nativeCanSync=true,delegatedOnly=false,delegatedSetup=null;
   const scopedConfig={enabled:true,companyId,applications:config.manualSyncPilot.applications,
     allowedCrmEventIds:[crmEventId],selfServiceSetup:true,setupCrmEventIds:[crmEventId]};
   const server=createPortalServer({companyId,portalOrigin:origin,...(assigned?{assignedEventSync:scopedConfig}:{manualSyncPilot:config.manualSyncPilot}),
@@ -446,16 +524,40 @@ for(const assigned of [false,true])test(assigned
         const actor=headers.Authorization==='Bearer local-actor-token';
         return data({...human,actorType:undefined,fullName:'Pilot Operator',email:actor?pilotEmail:outsiderEmail,id:actor?actorId:actorId+1});
       }
-      if(route==='/api/me/applications')return data(config.applicationCatalog.map(app=>({id:app.id,clientId:app.clientId,companyId,frontendUrl:app.frontendUrl,redirectUri:app.callbackUri})));
+      if(route==='/api/me/applications')return data(config.applicationCatalog.filter(app=>!delegatedOnly||app.id!=='pms')
+        .map(app=>({id:app.id,clientId:app.clientId,companyId,frontendUrl:app.frontendUrl,redirectUri:app.callbackUri})));
       if(route==='/api/me/systems'||route==='/api/me/permissions')return data([]);
       if(route==='/api/sso/authorize')return data({code:'local-authorize-code'});
-      if(route==='/api/auth/tagtog/exchange')return data({token:'pms-test-native-token'.repeat(2)});
+      if(route==='/api/auth/tagtog/exchange'){
+        assert(!delegatedOnly,'delegated setup must not exchange a PMS token');
+        return data({token:'pms-test-native-token'.repeat(2)});
+      }
+      if(delegatedOnly&&route==='/api/sso/token')return data({accessToken:'ems-test-native-token'.repeat(2)});
+      if(delegatedOnly&&upstream==='http://127.0.0.1:19848'){
+        assert.ok(headers['X-Tagtog-Connector-Signature'],'EMS setup requires a connector signature');
+        const datasetId=config.manualSyncPilot.applications.ems.datasetId;
+        const base='/api/integrations/tagtog/crm-events/'+config.manualSyncPilot.applications.crm.datasetId+'/'+crmEventId+'/setup';
+        if(route===base+'-sources')return data({companyId,datasetId,crmEventId,setupOnly:true,allowedPicSubject:String(actorId),
+          sources:[{emsEventId,projectId,name:event.name,projectName:'Scoped PMS project',startAt:event.startAt,endAt:event.endAt,timezone:event.timezone}]});
+        assert.equal(route,base,'delegated setup must not read any other EMS endpoint');
+        if(method==='POST'){
+          const input=JSON.parse(body);
+          assert.deepEqual(input.picSubjects,[String(actorId)]);
+          assert.equal(input.project.name,'Scoped PMS project');
+          assert.equal(input.project.timezone,event.timezone);
+          delegatedSetup={projectId,emsEventId,version:1,picSubjects:[actorId]};
+        }
+        return data({companyId,datasetId,crmEventId,setupOnly:true,setup:delegatedSetup});
+      }
       if(upstream==='http://127.0.0.1:19842'){
         if(route==='/api/tagtog/exchange')return data({token:'crm-test-native-token'.repeat(2)});
         if(route===`/api/integrations/tagtog/events/${crmEventId}/context`)return data({
-          eventId:crmEventId,linked:false,companyId,datasetId:config.manualSyncPilot.applications.crm.datasetId,...(assigned?{canSync:nativeCanSync,canBindSource:false}:{})
+          eventId:crmEventId,linked:false,companyId,datasetId:config.manualSyncPilot.applications.crm.datasetId,...(assigned?{canSync:nativeCanSync,canBindSource:delegatedOnly}:{})
         });
         if(route==='/api/events')return data([{id:crmEventId,name:'Synthetic CRM',syncDestination:'PARTICIPANT'}]);
+        if(delegatedOnly&&route.endsWith('/sync-pics'))return data({companyId,datasetId:config.manualSyncPilot.applications.crm.datasetId,
+          eventId:crmEventId,pics:[{userId:12,name:'Joseph QA',iamSubject:String(actorId)}]});
+        if(delegatedOnly&&route===`/api/integrations/tagtog/projects/${projectId}/link`)return data(null);
       }
       if(route.startsWith('/api/integrations/')){
         nativeCalls.push({upstream,route,method});
@@ -512,6 +614,29 @@ for(const assigned of [false,true])test(assigned
     assert.equal((await request(entry,{headers:other.headers})).status,403);
     assert.equal((await request('/api/data-sync/preview',{method:'POST',headers:actor.headers,body:JSON.stringify(selected)})).status,403);
     assert.equal((await request('/api/data-sync/preview',{method:'POST',headers:{...actor.headers,Origin:'https://other.invalid'},body:'{}'})).status,403);
+    delegatedOnly=true;
+    nativeCanSync=true;
+    const delegatedPage=await request(entry,{headers:actor.headers});
+    assert.equal(delegatedPage.status,200,delegatedPage.body);
+    assert.match(delegatedPage.headers['content-security-policy'],/frame-ancestors https:\/\/crm\.fixture\.test$/);
+    const delegatedView=await request(setupQuery,{headers:actor.headers});
+    assert.equal(delegatedView.status,200,delegatedView.body);
+    const value=JSON.parse(delegatedView.body);
+    assert.equal(value.setupOnly,true);
+    assert.deepEqual(value.sources.map(s=>[s.projectId,s.eventId]),[[projectId,emsEventId]]);
+    const roster=await request(setupQuery.replace('/crm-setup','/crm-sources'),{headers:actor.headers});
+    assert.equal(roster.status,200,roster.body);
+    assert.deepEqual(JSON.parse(roster.body).sources,[]);
+    const preview=JSON.stringify({...selected,crmEntry:{clientId:'crm-clone',eventId:crmEventId}});
+    assert.equal((await request('/api/data-sync/preview',{method:'POST',headers:actor.headers,body:preview})).status,403);
+    const grant=JSON.stringify({...JSON.parse(setupBody),picUserIds:[12]});
+    assert.equal((await request(setup,{method:'POST',headers:{...actor.headers,Origin:'https://other.invalid'},body:grant})).status,403);
+    assert.equal((await request(setup,{method:'POST',headers:{...actor.headers,'X-CSRF-Token':''},body:grant})).status,403);
+    assert.equal(delegatedSetup,null);
+    const saved=await request(setup,{method:'POST',headers:actor.headers,body:grant});
+    assert.equal(saved.status,200,saved.body);
+    assert.deepEqual(JSON.parse(saved.body).settings.picUserIds,[12]);
+    assert(!nativeCalls.some(call=>call.upstream==='http://127.0.0.1:19844'),'scoped setup never calls the PMS connector');
     return;
   }
   assert.equal(actor.view.dataSync.available,true);

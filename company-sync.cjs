@@ -60,9 +60,24 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
    }
   }
  }
- async function context(session){const companyId=await options.assertAccess(session);check(settings,404,'Integrasi data belum diaktifkan.');const company=settings.companies.find(c=>c.companyId===companyId);check(company,403,'Integrasi untuk company ini belum disiapkan.');return company;}
- async function assertCompany(session,company){check(await options.assertAccess(session)===company.companyId,403,'Company akun berubah. Buka kembali pratinjau untuk kantor yang baru.');}
- async function credentials(session,company,app,force=false){await assertCompany(session,company);session.dataSyncTokens??=new Map();const a=company.apps[app],key=company.companyId+'/'+a.clientId,previous=session.dataSyncTokens.get(key);if(previous?.pending)return previous.pending;if(!force&&previous?.expiresAt>clock()+10000)return previous.token;
+ async function context(session,setupAccess=false){
+  const companyId=await (setupAccess?options.assertSetupAccess:options.assertAccess)(session);
+  check(settings,404,'Integrasi data belum diaktifkan.');
+  const company=settings.companies.find(c=>c.companyId===companyId);
+  check(company,403,'Integrasi untuk company ini belum disiapkan.');
+  return setupAccess?{...company,setupAccess:true}:company;
+ }
+ async function setupContext(session){
+  try{return await context(session);}catch(error){
+   if(error.status!==403||!options.assertSetupAccess)throw error;
+   return context(session,true);
+  }
+ }
+ async function assertCompany(session,company){
+  check(await (company.setupAccess?options.assertSetupAccess:options.assertAccess)(session)===company.companyId,
+   403,'Company akun berubah. Buka kembali pratinjau untuk kantor yang baru.');
+ }
+ async function credentials(session,company,app,force=false){check(!company.setupAccess||app!=='pms',403,'Izin pengaturan event ini tidak membuka akses ke PMS.');await assertCompany(session,company);session.dataSyncTokens??=new Map();const a=company.apps[app],key=company.companyId+'/'+a.clientId,previous=session.dataSyncTokens.get(key);if(previous?.pending)return previous.pending;if(!force&&previous?.expiresAt>clock()+10000)return previous.token;
   const pending=(async()=>{if(options.ensureInstance&&!options.isServiceSession?.(session))await options.ensureInstance(company.companyId,app,true);
    const verifier=crypto.randomBytes(32).toString('base64url'),code=await options.iam(session,'/api/sso/authorize',{method:'POST',body:{clientId:a.clientId,redirectUri:a.callbackUri,codeChallenge:crypto.createHash('sha256').update(verifier).digest('base64url'),codeChallengeMethod:'S256'}});check(typeof code?.code==='string',502,'Kode SSO aplikasi tidak tersedia.');
    const origin=app==='ems'?options.iamOrigin:a.apiUrl,route=app==='ems'?'/api/sso/token':app==='pms'?'/api/auth/tagtog/exchange':'/api/tagtog/exchange',body=app==='ems'?{clientId:a.clientId,clientSecret:a.secret,redirectUri:a.callbackUri,code:code.code,codeVerifier:verifier}:{code:code.code,codeVerifier:verifier,redirectUri:a.callbackUri};
@@ -113,7 +128,9 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
   if(options.crmEventOnly)check(entry?.eventId && entry.eventId===selection.crm.targetEventId && selection.ems.targetEventId &&
     !selection.schedule && !selection.crm.destination && !options.isServiceSession?.(session),403,'Pilih sumber dari event CRM yang sedang dibuka.');
   const metadata=entry?.eventId?await crmMetadata(session,company,entry.eventId,true):null;
-  const setup=options.selfServiceSetup&&metadata?await readCrmSetup(session,company,entry.eventId):null;
+  const setupAccess=options.selfServiceSetup&&metadata?await readCrmSetup(session,company,entry.eventId):null;
+  check(!setupAccess?.setupOnly,403,'Akun ini hanya dapat mengatur sumber dan PIC. Pratinjau dibuka oleh PIC yang diberi izin.');
+  const setup=setupAccess?.setup??null;
   if(setup)check(setup.projectId===selection.projectId&&setup.emsEventId===selection.ems.targetEventId,409,
    'Sumber EMS berbeda dari pengaturan event ini. Muat ulang pilihan sumber.');
   if(metadata?.linked)check(metadata.pmsProjectId===selection.projectId && (!selection.ems.targetEventId || metadata.emsEventId===selection.ems.targetEventId),
@@ -184,7 +201,7 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
    update('CRM','Memeriksa kontak dan menyimpan hubungan CRM.');const again=owned(plan.company,'crm',await native(session,plan.company,'crm','/api/integrations/tagtog/projects/preview',{method:'POST',body,signed:true}));pilot?.validateCrmResult(again);check(again.canApply===true,409,'Kontak atau event CRM memerlukan pilihan sebelum proses dapat dilanjutkan.',{conflicts:again.conflicts,candidates:again.candidates});
    if(options.selfServiceSetup&&plan.selection.crmEntry?.eventId){
     const current=await readCrmSetup(session,plan.company,plan.selection.crmEntry.eventId);
-    check((current?.version??null)===plan.setupVersion,409,'Izin sinkronisasi berubah. Muat ulang pratinjau sebelum menyimpan.');
+    check(!current.setupOnly&&(current.setup?.version??null)===plan.setupVersion,409,'Izin sinkronisasi berubah. Muat ulang pratinjau sebelum menyimpan.');
    }
    continuing();const crm=owned(plan.company,'crm',await native(session,plan.company,'crm','/api/integrations/tagtog/projects/apply',{method:'POST',body,signed:true}));check(positive(crm.eventId),502,'Event CRM tidak valid.');job.result.crm={eventId:crm.eventId,datasetId:crm.datasetId,counts:crm.counts};store.put(job.companyId,job);
    pilot?.validateCrmResult(crm);
@@ -257,15 +274,28 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
   return metadata;
  }
  async function crmContext(session,clientId,eventId,requireSync=false){
-  const c=await context(session);check(typeof clientId==='string'&&clientId===c.apps.crm.clientId,403,'Tautan CRM berasal dari company lain. Buka kembali dari CRM kantor Anda.');check(eventId===null||positive(eventId),400,'Pilih event CRM yang valid.');
+  const c=await (options.selfServiceSetup&&requireSync?setupContext(session):context(session));check(typeof clientId==='string'&&clientId===c.apps.crm.clientId,403,'Tautan CRM berasal dari company lain. Buka kembali dari CRM kantor Anda.');check(eventId===null||positive(eventId),400,'Pilih event CRM yang valid.');
   if(requireSync)check(positive(eventId)&&!options.isServiceSession?.(session),403,'Pilih event CRM dengan akun kantor pribadi.');
   pilot?.permitCrmEntry({clientId,eventId});
   const result={companyId:c.companyId,clientId,eventId,event:null,projectId:null,returnUrl:c.apps.crm.frontendUrl+'/dashboard/events'+(eventId?'?eventId='+eventId:'')};
   if(eventId){
    const metadata=await crmMetadata(session,c,eventId,requireSync);
    if(requireSync)result.canBindSource=metadata.canBindSource===true;
+   if(c.setupAccess)check(metadata.canBindSource===true&&
+    (!options.setupCrmEventIds||options.setupCrmEventIds.includes(eventId)),403,'Akun ini memerlukan izin pengaturan untuk event CRM tersebut.');
+   const access=options.selfServiceSetup&&requireSync&&metadata.canBindSource===true&&(metadata.linked||c.setupAccess)?
+    await readCrmSetup(session,c,eventId):null;
+   if(c.setupAccess)check(access?.setupOnly,403,'Akun ini memerlukan izin pengaturan untuk event CRM tersebut.');
+   if(access?.setupOnly){
+    check(!options.setupCrmEventIds||options.setupCrmEventIds.includes(eventId),403,'Event CRM ini belum diaktifkan untuk pengaturan sumber.');
+    result.setupOnly=true;
+   }
    const events=await native(session,c,'crm','/api/events');check(Array.isArray(events),502,'Daftar event CRM tidak valid.');const event=events.find(e=>e.id===eventId);check(event,404,'Event CRM tidak ditemukan dalam akses kantor ini.');pilot?.validateCrmEvent(event);result.event={id:event.id,name:event.name};
-   if(metadata.linked){
+   if(metadata.linked&&access?.setupOnly){
+    check(access.setup?.projectId===metadata.pmsProjectId&&access.setup.emsEventId===metadata.emsEventId,
+     403,'Hubungan event berada di luar izin pengaturan yang diberikan.');
+    result.projectId=access.setup.projectId;
+   }else if(metadata.linked){
     pilot?.permitProject(metadata.pmsProjectId);
     const project=await source(session,c,metadata.pmsProjectId),link=await readLink(session,c,'crm',project.id),ems=await readLink(session,c,'ems',project.id);
     pilot?.validateLinks(project,ems,link);
@@ -278,12 +308,19 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
   await assertCompany(session,c);return result;
  }
  async function crmSources(session,clientId,eventId){
-  const entry=await crmContext(session,clientId,eventId,true),c=await context(session);
+  const entry=await crmContext(session,clientId,eventId,true);
+  if(entry.setupOnly)return {companyId:entry.companyId,eventId,eventName:entry.event.name,linked:entry.projectId!==null,sources:[],setupOnly:true};
+  const c=await context(session);
   check(c.companyId===entry.companyId,403,'Kantor aktif sudah berubah.');
-  const setup=options.selfServiceSetup?await readCrmSetup(session,c,eventId):null;
+  const setupAccess=options.selfServiceSetup?await readCrmSetup(session,c,eventId):null;
+  const setup=setupAccess?.setup??null;
   if(setup&&entry.projectId!==null)check(setup.projectId===entry.projectId,409,'Pengaturan sumber berbeda dari hubungan yang tersimpan.');
   const crmLinked=entry.projectId!==null;
   const result={companyId:c.companyId,eventId,eventName:entry.event.name,linked:crmLinked||setup!==null,sources:[]};
+  if(setupAccess?.setupOnly){
+   check(!options.setupCrmEventIds||options.setupCrmEventIds.includes(eventId),403,'Event CRM ini belum diaktifkan untuk pengaturan sumber.');
+   return {...result,setupOnly:true};
+  }
   const projectId=setup?.projectId??entry.projectId;
   const projectsToCheck=projectId?[await source(session,c,projectId)]:await projects(session);
   const access=await native(session,c,'ems','/api/my-access');
@@ -325,23 +362,29 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
  const setupRoute=(company,eventId)=>'/api/integrations/tagtog/crm-events/'+company.apps.crm.datasetId.toLowerCase()+'/'+eventId+'/setup';
  function parseCrmSetup(company,eventId,value){
   const response=owned(company,'ems',value);
-  check(response.crmEventId===eventId,502,'Pengaturan EMS mengacu pada event CRM lain.');
+  check(response.crmEventId===eventId&&(response.setupOnly===undefined||typeof response.setupOnly==='boolean'),
+   502,'Pengaturan EMS mengacu pada event CRM lain atau memiliki izin yang tidak valid.');
   const setup=response.setup;
-  if(setup===null)return null;
+  if(setup===null)return {setup:null,setupOnly:response.setupOnly===true};
   check(setup&&positive(setup.projectId)&&positive(setup.emsEventId)&&positive(setup.version)&&
    Array.isArray(setup.picSubjects)&&setup.picSubjects.length<=100&&setup.picSubjects.every(positive),
    502,'Pengaturan sumber EMS tidak lengkap.');
-  return {...setup,picSubjects:setup.picSubjects.map(String)};
+  return {setup:{...setup,picSubjects:setup.picSubjects.map(String)},setupOnly:response.setupOnly===true};
  }
  async function readCrmSetup(session,company,eventId){
   return parseCrmSetup(company,eventId,await native(session,company,'ems',setupRoute(company,eventId),{signed:true}));
  }
+ function validScopedSchedule(event){
+  if(!validRegisteredAt(event.startAt)||!validRegisteredAt(event.endAt)||Date.parse(event.endAt)<=Date.parse(event.startAt)||
+   typeof event.timezone!=='string'||!event.timezone||event.timezone.length>80)return false;
+  try{new Intl.DateTimeFormat('en',{timeZone:event.timezone});return true;}catch{return false;}
+ }
  async function setupAuthority(session,clientId,eventId){
   check(options.selfServiceSetup&&!pilot,404,'Pengaturan sumber EMS belum diaktifkan.');
-  const company=await context(session);
+  const company=await setupContext(session);
   check(clientId===company.apps.crm.clientId&&positive(eventId)&&!options.isServiceSession?.(session),403,'Buka pengaturan dari event CRM kantor ini.');
   const metadata=await crmMetadata(session,company,eventId,true);
-  if(!metadata.canBindSource||options.setupCrmEventIds&&!options.setupCrmEventIds.includes(eventId))return {company,metadata,canSetup:false};
+  if(metadata.canBindSource!==true||options.setupCrmEventIds&&!options.setupCrmEventIds.includes(eventId))return {company,metadata,canSetup:false};
   let value;
   try{
    value=owned(company,'ems',await native(session,company,'ems',setupRoute(company,eventId)+'-sources',{signed:true}));
@@ -349,22 +392,36 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
    if(error instanceof SyncError&&error.status===403)return {company,metadata,canSetup:false};
    throw error;
   }
-  check(value.crmEventId===eventId&&Array.isArray(value.sources)&&value.sources.every(event=>positive(event.emsEventId)&&
-   typeof event.name==='string'&&(event.projectId===null||positive(event.projectId))),502,'Daftar sumber untuk pengaturan tidak valid.');
-  return {company,metadata,canSetup:true,eligible:value.sources};
+  check(value.crmEventId===eventId&&(value.setupOnly===undefined||typeof value.setupOnly==='boolean')&&Array.isArray(value.sources)&&
+   value.sources.every(event=>event&&positive(event.emsEventId)&&typeof event.name==='string'&&(event.projectId===null||positive(event.projectId))),
+   502,'Daftar sumber untuk pengaturan tidak valid.');
+  const setupOnly=value.setupOnly===true;
+  if(company.setupAccess&&!setupOnly)return {company,metadata,canSetup:false};
+  if(setupOnly)check(typeof value.allowedPicSubject==='string'&&/^[1-9][0-9]{0,15}$/.test(value.allowedPicSubject)&&
+   positive(Number(value.allowedPicSubject))&&value.sources.length<=1&&value.sources.every(event=>positive(event.projectId)&&
+   typeof event.projectName==='string'&&event.projectName.trim()&&event.projectName.length<=200&&
+   validScopedSchedule(event)),502,'Izin pengaturan sumber EMS tidak lengkap.');
+  return {company,metadata,canSetup:true,eligible:value.sources,setupOnly,allowedPicSubject:setupOnly?value.allowedPicSubject:null};
  }
- async function assignedPics(session,company,eventId){
+ async function assignedPics(session,company,eventId,allowedPicSubject){
   const value=owned(company,'crm',await native(session,company,'crm','/api/integrations/tagtog/events/'+eventId+'/sync-pics',{signed:true}));
   check(value.eventId===eventId&&Array.isArray(value.pics)&&value.pics.length<=100&&value.pics.every(pic=>positive(pic.userId)&&
    typeof pic.name==='string'&&typeof pic.iamSubject==='string'&&/^[1-9]\d{0,18}$/.test(pic.iamSubject)),502,'Daftar PIC dari CRM tidak valid.');
-  return value.pics;
+  return allowedPicSubject?value.pics.filter(pic=>pic.iamSubject===allowedPicSubject):value.pics;
  }
  function settingsView(setup,pics){
   return setup===null?null:{projectId:setup.projectId,emsEventId:setup.emsEventId,
    version:setup.version,picUserIds:pics.filter(pic=>setup.picSubjects.includes(pic.iamSubject)).map(pic=>pic.userId)};
  }
- async function setupChoices(session,company,eventId,metadata,setup,eligible){
+ async function setupChoices(session,company,eventId,metadata,setup,eligible,setupOnly){
   const current=setup??(metadata.linked?{projectId:metadata.pmsProjectId,emsEventId:metadata.emsEventId}:null);
+  if(setupOnly){
+   const [scoped]=eligible;
+   if(!scoped||current&&(current.projectId!==scoped.projectId||current.emsEventId!==scoped.emsEventId))return [];
+   const link=await readLink(session,company,'crm',scoped.projectId);
+   if(link&&link.eventId!==eventId)return [];
+   return [{projectId:scoped.projectId,projectName:scoped.projectName,eventId:scoped.emsEventId,name:scoped.name}];
+  }
   const available=current?[await source(session,company,current.projectId)]:await projects(session);
   const linkedProjects=new Set(eligible.filter(event=>event.projectId!==null).map(event=>event.projectId));
   const candidates=[];
@@ -384,16 +441,18 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
   return candidates;
  }
  async function crmSetup(session,clientId,eventId){
-  const {company,metadata,canSetup,eligible}=await setupAuthority(session,clientId,eventId);
+  const {company,metadata,canSetup,eligible,setupOnly,allowedPicSubject}=await setupAuthority(session,clientId,eventId);
   if(!canSetup)return {companyId:company.companyId,eventId,canSetup:false};
-  const [setup,pics,events]=await Promise.all([readCrmSetup(session,company,eventId),assignedPics(session,company,eventId),
+  const [access,pics,events]=await Promise.all([readCrmSetup(session,company,eventId),assignedPics(session,company,eventId,allowedPicSubject),
    native(session,company,'crm','/api/events')]);
+  check(access.setupOnly===setupOnly,403,'Izin pengaturan berubah. Buka kembali event CRM.');
+  const setup=access.setup;
   check(Array.isArray(events),502,'Daftar event CRM tidak valid.');
   const event=events.find(event=>event.id===eventId);
   check(event,404,'Event CRM tidak ditemukan dalam kantor ini.');
-  const sources=await setupChoices(session,company,eventId,metadata,setup,eligible);
+  const sources=await setupChoices(session,company,eventId,metadata,setup,eligible,setupOnly);
   return {companyId:company.companyId,eventId,eventName:event.name,canSetup:true,settings:settingsView(setup,pics),sources,
-   pics:pics.map(({userId,name})=>({userId,name}))};
+   pics:pics.map(({userId,name})=>({userId,name})),...(setupOnly?{setupOnly:true}:{})};
  }
  async function saveCrmSetup(session,input){
   const fields=['crmClientId','crmEventId','projectId','emsEventId','expectedVersion','picUserIds'];
@@ -402,30 +461,35 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
   check(typeof crmClientId==='string'&&positive(crmEventId)&&positive(projectId)&&positive(emsEventId)&&
    Number.isSafeInteger(expectedVersion)&&expectedVersion>=0&&Array.isArray(picUserIds)&&picUserIds.length<=100&&
    picUserIds.every(positive)&&new Set(picUserIds).size===picUserIds.length,400,'Sumber, versi atau pilihan PIC tidak valid.');
-  const {company,metadata,canSetup,eligible}=await setupAuthority(session,crmClientId,crmEventId);
-  check(canSetup,403,'Pengaturan sumber memerlukan Admin CRM yang memiliki izin ekspor di EMS.');
-  const [existing,project,pics,crmLink]=await Promise.all([readCrmSetup(session,company,crmEventId),source(session,company,projectId),
-   assignedPics(session,company,crmEventId),readLink(session,company,'crm',projectId)]);
+  const {company,metadata,canSetup,eligible,setupOnly,allowedPicSubject}=await setupAuthority(session,crmClientId,crmEventId);
+  check(canSetup,403,'Pengaturan sumber memerlukan Admin CRM dengan izin sumber di EMS.');
+  const choice=eligible.find(event=>event.emsEventId===emsEventId&&(event.projectId===null||event.projectId===projectId));
+  check(choice&&!eligible.some(event=>event.projectId===projectId&&event.emsEventId!==emsEventId),
+   403,'Sumber EMS dan proyek ini tidak tersedia untuk event CRM tersebut.');
+  const [access,project,pics,crmLink]=await Promise.all([readCrmSetup(session,company,crmEventId),
+   setupOnly?{name:choice.projectName,links:null}:source(session,company,projectId),
+   assignedPics(session,company,crmEventId,allowedPicSubject),readLink(session,company,'crm',projectId)]);
+  check(access.setupOnly===setupOnly,403,'Izin pengaturan berubah. Buka kembali event CRM.');
+  const existing=access.setup;
   check((existing?.version??0)===expectedVersion,409,'Pengaturan sudah berubah. Muat ulang sebelum menyimpan.');
   check(!existing||existing.projectId===projectId&&existing.emsEventId===emsEventId,409,'Sumber yang tersimpan tidak dapat diganti dari pengaturan izin.');
   check(!metadata.linked||metadata.pmsProjectId===projectId&&metadata.emsEventId===emsEventId,409,'Event CRM sudah terhubung ke sumber yang berbeda.');
-  check((!crmLink||crmLink.eventId===crmEventId)&&(!project.links||project.links.crm?.eventId===crmEventId&&project.links.ems?.eventId===emsEventId)&&
-   !eligible.some(event=>event.projectId===projectId&&event.emsEventId!==emsEventId)&&
-   eligible.some(event=>event.emsEventId===emsEventId&&(event.projectId===null||event.projectId===projectId)),
+  check((!crmLink||crmLink.eventId===crmEventId)&&(!project.links||project.links.crm?.eventId===crmEventId&&project.links.ems?.eventId===emsEventId),
    403,'Sumber EMS dan proyek ini tidak tersedia untuk event CRM tersebut.');
   const selected=pics.filter(pic=>picUserIds.includes(pic.userId));
   check(selected.length===picUserIds.length,403,'Salah satu PIC sudah tidak ditugaskan di event ini. Muat ulang daftar PIC.');
-  const event=await native(session,company,'ems','/api/events/'+emsEventId);
+  const event=setupOnly?{...choice,id:choice.emsEventId}:await native(session,company,'ems','/api/events/'+emsEventId);
   check(event?.id===emsEventId&&Number.isFinite(Date.parse(event.startAt))&&Date.parse(event.endAt)>Date.parse(event.startAt)&&
    typeof event.timezone==='string'&&event.timezone.trim(),409,'Jadwal atau zona waktu event EMS belum tersedia.');
   const schedule={startAt:new Date(event.startAt).toISOString(),endAt:new Date(event.endAt).toISOString(),timezone:event.timezone};
   const sourceHash=sha(canonical({projectId,name:project.name,schedule,clientAccountId:null}));
-  const saved=parseCrmSetup(company,crmEventId,await native(session,company,'ems',setupRoute(company,crmEventId),{
+  const savedAccess=parseCrmSetup(company,crmEventId,await native(session,company,'ems',setupRoute(company,crmEventId),{
    method:'POST',signed:true,body:{projectId,emsEventId,expectedVersion,picSubjects:selected.map(pic=>pic.iamSubject),
     sourceHash,project:{name:project.name,...schedule}}
   }));
+  const saved=savedAccess.setup;
   const unchanged=existing&&existing.picSubjects.length===selected.length&&selected.every(pic=>existing.picSubjects.includes(pic.iamSubject));
-  check(saved&&saved.projectId===projectId&&saved.emsEventId===emsEventId&&
+  check(savedAccess.setupOnly===setupOnly&&saved&&saved.projectId===projectId&&saved.emsEventId===emsEventId&&
    (saved.version===expectedVersion+1||unchanged&&saved.version===expectedVersion)&&
    saved.picSubjects.length===selected.length&&selected.every(pic=>saved.picSubjects.includes(pic.iamSubject)),
    502,'Konfirmasi penyimpanan pengaturan EMS tidak sesuai.');

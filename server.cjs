@@ -374,7 +374,9 @@ function createPortalServer(options={}) {
   const isPilotActor=session=>syncPilot?.isActor(session.user,
     sessions.get(session.id)===session&&session.passwordAuthenticated===true&&!serviceAuth.isServiceSession(session));
   const backgroundStore=createBackgroundStore({directory:config.backgroundSync?.stateDirectory||null,companyIds:serviceAuth.companyIds()});
-  const dataSync=createDataSync({settings:privateSyncApps?.settings||config.dataSync||null,catalog:privateSyncApps?.catalog||config.applicationCatalog,pilot:syncPilot,crmEventOnly:!!assignedSync,allowedCrmEventIds:assignedSync?.allowedCrmEventIds,selfServiceSetup:assignedSync?.selfServiceSetup,setupCrmEventIds:assignedSync?.setupCrmEventIds,iamOrigin:config.iamBaseUrl,fetch:config.fetch,iam:(session,endpoint,options)=>iam(session,endpoint,options),ensureInstance:(companyId,app)=>ensureInstance(companyId,app,true),assertAccess:assertDataSyncAccess,isServiceSession:session=>serviceAuth.isServiceSession(session),backgroundManaged:(companyId,projectId)=>serviceAuth.available(companyId)&&backgroundStore.get(companyId,projectId)?.enabled===true});
+  const dataSync=createDataSync({settings:privateSyncApps?.settings||config.dataSync||null,catalog:privateSyncApps?.catalog||config.applicationCatalog,pilot:syncPilot,crmEventOnly:!!assignedSync,allowedCrmEventIds:assignedSync?.allowedCrmEventIds,selfServiceSetup:assignedSync?.selfServiceSetup,setupCrmEventIds:assignedSync?.setupCrmEventIds,iamOrigin:config.iamBaseUrl,fetch:config.fetch,iam:(session,endpoint,options)=>iam(session,endpoint,options),ensureInstance:(companyId,app)=>ensureInstance(companyId,app,true),assertAccess:assertDataSyncAccess,
+    assertSetupAccess:assignedSync?.selfServiceSetup===true ? session=>assertDataSyncAccess(session,true) : undefined,
+    isServiceSession:session=>serviceAuth.isServiceSession(session),backgroundManaged:(companyId,projectId)=>serviceAuth.available(companyId)&&backgroundStore.get(companyId,projectId)?.enabled===true});
   const backgroundControl=createBackgroundControl({auth:serviceAuth,bridge:dataSync,store:backgroundStore,iam:(session,endpoint,options)=>iam(session,endpoint,options),assertAccess:assertDataSyncAccess});
   const backgroundAlerts=createBackgroundAlerts({store:backgroundStore,assertAccess:assertDataSyncAccess,available:companyId=>serviceAuth.available(companyId),isServiceSession:session=>serviceAuth.isServiceSession(session)});
   const backgroundWorker=createBackgroundWorker({store:backgroundStore,lockDirectory:config.backgroundSync?.stateDirectory||null,execute:async(row,guard)=>dataSync.backgroundRun(serviceAuth.session(row.companyId,row.scope),row.scope,guard)});
@@ -1315,8 +1317,8 @@ function createPortalServer(options={}) {
       ? packageEmsSetup.update(session,companyId,saved) : activeEms(saved)&&packageEmsSetup.status(companyId,saved));
     return json(res,200,setup?{...saved,emsStaffSetup:setup}:saved);
   }
-  async function assertDataSyncAccess(session){
-    if(!privateSyncApps&&serviceAuth.isServiceSession(session))return serviceAuth.assertAccess(session);
+  async function assertDataSyncAccess(session,setupOnly=false){
+    if(!setupOnly&&!privateSyncApps&&serviceAuth.isServiceSession(session))return serviceAuth.assertAccess(session);
     if(!session||sessions.get(session.id)!==session||session.signingOut||session.expiresAt<=Date.now())throw new SyncError(401,'Masuk kembali ke TAGTOG untuk menjalankan integrasi.');
     if(legacySession(session))throw new SyncError(403,'Integrasi memerlukan akun anggota company yang aktif.');
     session.user=await identity(session);const companyId=activeCompany(session.user);
@@ -1325,7 +1327,10 @@ function createPortalServer(options={}) {
     if(assignedSync && (!session.passwordAuthenticated || ![undefined,null,'HUMAN'].includes(session.user.actorType)))
       throw new SyncError(403,'Sinkronisasi event memerlukan sesi pribadi anggota kantor.');
     const available=await allowedApplications(session);
-    if(!['pms','crm','ems'].every(id=>available.some(app=>app.id===id)))throw new SyncError(403,'Paket dan hak akun harus mengizinkan PMS, EMS, serta CRM untuk menjalankan penghubung data.');
+    const requiredApps=setupOnly?['crm','ems']:['pms','crm','ems'];
+    if(!requiredApps.every(id=>available.some(app=>app.id===id)))throw new SyncError(403,setupOnly
+      ?'Pengaturan sumber terbatas memerlukan akses CRM dan EMS untuk akun ini.'
+      :'Paket dan hak akun harus mengizinkan PMS, EMS, serta CRM untuk menjalankan penghubung data.');
     if(sessions.get(session.id)!==session||session.signingOut)throw new SyncError(401,'Sesi TAGTOG sudah berakhir.');
     return companyId;
   }
