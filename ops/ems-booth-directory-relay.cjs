@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const {timingSafeEqual, X509Certificate} = require('node:crypto');
 
@@ -158,6 +159,20 @@ function buildRelay(cfg, read) {
     forward(target, cfg.companyId, credential, route, res);
   }
   const listener = serverTls ? https.createServer(serverTls, handle) : http.createServer(handle);
+  if (cfg.role === 'sidecar') listener.once('listening', () => {
+    // Docker can leave this process in the old network after Portal restarts.
+    const {address} = listener.address();
+    let missing = false;
+    const timer = setInterval(() => {
+      const present = Object.values(os.networkInterfaces()).flat().some(i => i.address === address);
+      if (!present && missing) {
+        console.error('Booth directory interface lost. Closing sidecar for restart.');
+        listener.close();
+      }
+      missing = !present;
+    }, 10000);
+    listener.once('close', () => clearInterval(timer));
+  });
   listener.headersTimeout = 4000;
   listener.requestTimeout = 5500;
   listener.keepAliveTimeout = 1200;

@@ -12,4 +12,6 @@ Jalankan `node ops/ems-booth-directory-relay.cjs <source|server|sidecar> <config
 
 Gunakan nomor port 1024–65535, alamat privat IPv4, dan satu nama DNS SAN persis untuk setiap peer. TLS 1.3 memverifikasi sertifikat kedua sisi. Nilai `local-secret` sepanjang 64 digit heksadesimal huruf kecil dibagi hanya oleh `server` dan `sidecar`. Kunci baca EMS dan Direktori masing-masing tetap di host asal.
 
+Di Docker, jalankan sidecar dengan `--network container:<portal>` dan `--restart unless-stopped`. Saat antarmuka lama hilang dalam dua pemeriksaan berturut-turut (selang 10 detik), proses berhenti agar Docker menyambungkannya kembali. Jika container Portal diganti, buat ulang sidecar dengan ID Portal yang baru dan periksa IP tujuan proses server. Setelah rilis, pastikan kedua proses berbagi jaringan dan pencarian pada Booth → New booth menampilkan nama perusahaan.
+
 Uji dengan `node --test test/ems-booth-directory-relay.test.cjs`. OpenSSL CLI digunakan untuk membuat identitas TLS sementara dalam uji tiga proses.

@@ -46,6 +46,25 @@ test('relay bindings and peer identities require explicit private configuration'
   }
 });
 
+test('sidecar closes for restart only after sustained loss of its bound interface', async t => {
+  t.mock.timers.enable({apis: ['setInterval']});
+  const host = '127.0.0.1';
+  const relay = buildRelay({role:'sidecar'}, name => Buffer.from(name === 'local-secret'
+    ? 'a'.repeat(64) : JSON.stringify({readKey:'b'.repeat(64)})));
+  await new Promise(resolve => relay.listen(0, host, resolve));
+  t.after(() => { if (relay.listening) relay.close(); });
+  let interfaces = {};
+  t.mock.method(os, 'networkInterfaces', () => interfaces);
+  t.mock.timers.tick(10000);
+  interfaces = {lo: [{address: host}]};
+  t.mock.timers.tick(10000);
+  interfaces = {eth0: [{address: '192.168.1.1'}]};
+  t.mock.timers.tick(10000);
+  assert.equal(relay.listening, true);
+  t.mock.timers.tick(10000);
+  assert.equal(relay.listening, false);
+});
+
 function opensslExecutable() {
   const commands = ['openssl'];
   if (process.platform === 'win32' && process.env.ProgramFiles) {
