@@ -250,7 +250,7 @@ function createPortalServer(options={}) {
     crmCallbackUri:'http://127.0.0.1:8188/api/tagtog/callback', crmSsoClientId:'crm-local',
     emsEnabled:false, emsBaseUrl:'http://127.0.0.1:8189', emsFrontendUrl:'http://127.0.0.1:8190',
     emsCallbackUri:'http://127.0.0.1:8190/api/tagtog/callback', emsSsoClientId:'ems-local',
-    sessionTtlMs:12*60*60*1000, fetch:globalThis.fetch, ...options
+    sessionTtlMs:180*24*60*60*1000, fetch:globalThis.fetch, ...options
   };
   for (const name of ['portalOrigin','iamBaseUrl','pmsBaseUrl','pmsFrontendUrl','crmBaseUrl','crmFrontendUrl','emsBaseUrl','emsFrontendUrl']) {
     const parsed=new URL(config[name]);
@@ -867,12 +867,9 @@ function createPortalServer(options={}) {
     if (input) {
       if (!isOfficeAdmin(session.user)) throw fail(403,'Pembuatan akun TAGTOG memerlukan Admin Kantor.');
       const member=await enrollOfficeEmsUser({input,app,actorId:session.user.id,fail,
-        directory:()=>iam(session,'/api/office/staff'),
-        createStaff:body=>iam(session,'/api/office/staff',{method:'POST',body}),
-        ensureLoginRoute:async email=>{
-          if (loginRoutingLookup) await registerStaffLogin({email});
-          else if (await selectIam(email)!==routing.modern) throw fail(409,'Email ini belum dapat dipakai untuk masuk TAGTOG.');
-        },
+        directory:()=>officeIam(session,'/api/office/staff'),
+        createStaff:body=>officeIam(session,'/api/office/staff',{method:'POST',body}),
+        ensureLoginRoute:checkNewStaffLogin,
         native:(path,options={})=>upstream(app.baseUrl,'/api/office-ems/management'+path,{...options,token}),
       });
       return json(res,201,{data:member,error:null});
@@ -2012,6 +2009,11 @@ function createPortalServer(options={}) {
           }
           if (creatingUser&&newStaffPolicy&&loginRoutingLookup) {
             body=await registerStaffLogin(body);
+          } else if (creatingUser && newStaffPolicy && officeLinkEnabled) {
+            const email=normalizeEmail(body.email);
+            if (!validLookupEmail(email)) throw new HttpError(400,'Gunakan alamat email yang valid.');
+            await checkNewStaffLogin(email);
+            body={...body,email,registerPortalLogin:true};
           } else if (routing.enabled&&(creatingUser||changingEmail)&&await selectIam(body?.email)!==routing.modern) {
             throw new HttpError(409,'Daftarkan email akun di daftar login TAGTOG sebelum menyimpan.');
           }
@@ -2033,6 +2035,9 @@ function createPortalServer(options={}) {
             if (body.registerPortalLogin&&
                 (result.portalLoginRegistered!==true||normalizeEmail(result.email)!==body.email)) {
               throw new HttpError(502,'IAM belum mengonfirmasi rute login staf. Periksa daftar akun sebelum mencoba lagi.');
+            }
+            if (body.registerPortalLogin && officeLinkEnabled && !loginRoutingLookup) {
+              result.loginPath=officeLoginPath(body.companyId);
             }
             if (initialRoles) {
               const applications=Object.keys(initialRoles);

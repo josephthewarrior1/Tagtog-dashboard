@@ -2355,6 +2355,8 @@
         : 'Akun TAGTOG dibuat. Pengguna bisa masuk dengan email dan password awal.');
       if (withPms) {
         $('#page-message').append(' ', element('a', { href: '/login?workspace=pms', target: '_blank', rel: 'noopener noreferrer' }, 'Tautan masuk staf PMS'));
+      } else if (account.companyId && created?.loginPath === '/login?office=' + account.companyId) {
+        $('#page-message').append(' ', element('a', { href: created.loginPath, target: '_blank', rel: 'noopener noreferrer' }, 'Tautan masuk staf kantor'));
       }
       await reloadBase().catch(failure);
       if (created?.staffSetup && (created.staffSetup.pending || created.staffSetup.profiles.some(row => row.state !== 'ready'))) {

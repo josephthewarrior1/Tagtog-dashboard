@@ -154,13 +154,13 @@ test('global logout revokes both devices, including a dormant cookie from before
 test('a restart keeps the absolute session deadline', sqlite, async t => {
   const start = Date.now();
   const now = t.mock.method(Date, 'now', () => start);
-  const f = await fixture(t, { sessionTtlMs: 60000 });
+  const f = await fixture(t);
   const device = await f.login();
-  now.mock.mockImplementation(() => start + 55000);
+  now.mock.mockImplementation(() => start + 179 * 86400000);
   await f.restart();
   assert.equal((await f.request('/api/session', device)).status, 200);
-  now.mock.mockImplementation(() => start + 60001);
+  now.mock.mockImplementation(() => start + 180 * 86400000 + 1);
   await f.restart();
   assert.equal((await f.request('/api/session', device)).status, 401);
-  assert.deepEqual(f.iam.rotations, []);
+  assert.equal(f.iam.rotations.length, 1);
 });

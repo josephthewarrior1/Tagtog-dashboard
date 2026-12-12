@@ -87,12 +87,24 @@ test('office links scope a registered account to one company without changing re
       people.set(row.email,row);
       return result(row);
     }
+    if(target.pathname==='/api/users' && method==='POST'){
+      assert.ok(main);
+      assert.equal(token,admin);
+      assert.equal(input.registerPortalLogin,true);
+      assert.equal(input.companyId,company.id);
+      assert.ok(!people.has(input.email));
+      const row={id:34,email:input.email,fullName:input.fullName,status:'ACTIVE',company,officeAdmin:false,
+        roles:[],platformAdmin:false,portalLoginRegistered:true,packageAccess:{...input.packageAccess,version:1}};
+      people.set(row.email,row);
+      registered.add(row.email);
+      return result(row);
+    }
     return result([]);
   };
   const server=createPortalServer({portalOrigin:portal,iamBaseUrl:modern,legacyIamBaseUrl:legacy,
     officeIamBaseUrl:officeIam,
     modernIamAccountsFile:file('roster'),accountActivationRosterFile:file('pms'),officeLoginLookupKeyFile:file('key'),
-    officeOwnerOnCreate:true,officeStaffCreationSettings:true,companyId:42,pmsEnabled:false,fetch:mock});
+    packageAccessPolicy:true,officeOwnerOnCreate:true,officeStaffCreationSettings:true,companyId:42,pmsEnabled:false,fetch:mock});
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
   t.after(()=>new Promise(resolve=>server.close(resolve)));
@@ -174,6 +186,14 @@ test('office links scope a registered account to one company without changing re
   assert.equal((await post('/api/office/staff',staffInput,office.headers)).status,409);
   const employee=await session(staff,{office:42});
   assert.equal(employee.view.officeStaffCreateEnabled,false);
+  const adminHire={email:'NewStaff@Example.Test',password,fullName:'Fresh office staff',companyId:42,roleIds:[]};
+  const adminCreated=await post('/api/admin/users',adminHire,platform.headers);
+  assert.equal(adminCreated.status,200,adminCreated.text);
+  assert.equal(adminCreated.json().loginPath,'/login?office=42');
+  assert.equal((await session('newstaff@example.test',{office:42})).view.user.id,34);
+  assert.equal((await auth('newstaff@example.test',{office:99})).status,401);
+  assert.equal((await post('/api/admin/users',adminHire,platform.headers)).status,409);
+  assert.equal((await post('/api/admin/users',{...adminHire,email:'other@example.test'},employee.headers)).status,403);
   assert.equal((await send('/api/office/staff',{headers:employee.headers})).status,403);
   assert.equal((await post('/api/auth/logout',{},employee.headers)).json().loginPath,'/login?office=42');
   people.get(owner).company={id:99,status:'ACTIVE'};
