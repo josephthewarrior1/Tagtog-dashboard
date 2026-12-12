@@ -15,6 +15,8 @@ async function fixture(t, options={}){
   const mock=async(url,options={})=>{
     if(state.offline)throw new Error('upstream unavailable');
     const route=new URL(url).pathname;state.calls.push({route,origin:new URL(url).origin,method:options.method,body:options.body});
+    const intercepted=state.intercept?.(route,options);
+    if(intercepted)return intercepted;
     const data=value=>Response.json({data:value});
     if(registration.nativeProject&&route==='/api/auth/tagtog/exchange')return data({token:'a'.repeat(32),expiresIn:300});
     if(registration.nativeProject&&route==='/api/integrations/tagtog/projects/101')return data(registration.nativeProject);
@@ -206,6 +208,90 @@ async function fixture(t, options={}){
   async function login(email='test@example.invalid'){const response=await request('/api/auth/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({email,password:'private-fixture-password'})});assert.equal(response.status,200);const cookie=response.headers.get('set-cookie').split(';')[0];const info=await request('/api/session',{headers:{Cookie:cookie}});return{cookie,session:await info.json(),response};}
   return{state,request,login};
 }
+test('sign-in retries a failed connection and interrupted reads without logging private data', async t => {
+  const f = await fixture(t, {companyUser:true});
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args));
+  const outages = new Map([['/api/auth/login','ECONNREFUSED'], ['/api/me','UND_ERR_SOCKET'], ['/api/me/applications','503']]);
+  f.state.intercept = route => {
+    const code = outages.get(route);
+    if (!outages.delete(route)) return;
+    if (code === '503') return new Response('private-error-body', {status:503});
+    throw new Error('private-error-body', {cause:{code}});
+  };
+  const {session} = await f.login();
+  assert.equal(session.apps[0].id,'pms');
+  assert.equal(outages.size,0);
+  assert.equal(f.state.calls.filter(c => c.route === '/api/auth/login').length,2);
+  assert.equal(warnings.filter(([,entry]) => entry.retry).length,3);
+  assert.doesNotMatch(JSON.stringify(warnings), /private-|@|Bearer/);
+});
+
+test('an interrupted refresh does not replay, destroy the session, or expose SSO state in the retry page', async t => {
+  const f = await fixture(t, {companyUser:true, emsEnabled:true});
+  f.state.emsGrant = true;
+  const {cookie} = await f.login();
+  f.state.me401 = true;
+  f.state.intercept = route => {
+    if (route === '/api/auth/refresh') throw new Error('private-error-body',{cause:{code:'ECONNRESET'}});
+  };
+  const query = new URLSearchParams({client_id:'ems-local',redirect_uri:'http://127.0.0.1:8190/api/tagtog/callback',
+    code_challenge:'a'.repeat(43),code_challenge_method:'S256',state:'b'.repeat(43)});
+  const path = '/sso/authorize?' + query;
+  const headers = {Cookie:cookie,Accept:'text/html'};
+  const failure = await f.request(path,{headers});
+  assert.equal(failure.status,503);
+  assert.equal(f.state.calls.filter(c => c.route === '/api/auth/refresh').length,1);
+  assert.equal(failure.headers.get('set-cookie'),null);
+  assert.equal(failure.headers.get('cache-control'),'no-store');
+  assert.match(failure.headers.get('content-security-policy'), /default-src 'none'/);
+  const page = await failure.text();
+  assert.match(page,/Sesi belum bisa diperiksa/);
+  assert.match(page,/href="">Coba lagi/);
+  assert.doesNotMatch(page,/private-|aaaaaaa|bbbbbbb|callback|Bearer/);
+  f.state.intercept = undefined;
+  const success = await f.request(path,{headers});
+  assert.equal(success.status,303);
+  const target = new URL(success.headers.get('location'));
+  assert.equal(target.searchParams.get('state'),query.get('state'));
+  assert.equal(target.searchParams.get('code'),'one-use-auth-code');
+});
+
+test('a gateway outage during idle revalidation is bounded and the same cookie works on recovery', async t => {
+  const f = await fixture(t, {companyUser:true});
+  const {cookie} = await f.login();
+  const headers = {Cookie:cookie};
+  let reads = 0;
+  f.state.intercept = route => {
+    if (route === '/api/me') {
+      reads++;
+      return new Response('untrusted upstream body',{status:502});
+    }
+  };
+  const failure = await f.request('/api/session',{headers});
+  assert.equal(failure.status,503);
+  assert.equal(failure.headers.get('set-cookie'),null);
+  assert.equal(reads,2);
+  f.state.intercept = undefined;
+  assert.equal((await f.request('/api/session',{headers})).status,200);
+});
+
+test('a login POST is never replayed after an ambiguous network or upstream failure', async t => {
+  const f = await fixture(t, {companyUser:true});
+  for (const fault of ['UND_ERR_SOCKET','503']) {
+    let attempts = 0;
+    f.state.intercept = route => {
+      if (route !== '/api/auth/login') return;
+      attempts++;
+      if (fault === '503') return new Response('service down',{status:503});
+      throw new Error('connection closed',{cause:{code:fault}});
+    };
+    const response = await f.request('/api/auth/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
+      body:JSON.stringify({email:'test@example.invalid',password:'private-fixture-password'})});
+    assert.equal(response.status,503);
+    assert.equal(attempts,1);
+  }
+});
 test('anonymous pages redirect and session API rejects; private paths are not served',async t=>{const f=await fixture(t);const home=await f.request('/');assert.equal(home.status,303);assert.match(home.headers.get('location'),/^\/login/);assert.equal((await f.request('/api/session')).status,401);for(const path of['/.local/local-config.json','/.git/config','/server.cjs','/admin.html'])assert.equal((await f.request(path)).status,404);});
 
 test('first EMS admin picker and grant intersect the EMS roster with active staff of the selected office',async t=>{

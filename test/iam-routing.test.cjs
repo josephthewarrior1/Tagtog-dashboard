@@ -33,7 +33,7 @@ const authorizePath = '/sso/authorize?' + new URLSearchParams({
   state: 'b'.repeat(43)
 });
 
-async function fixture(t, pmsStaffOnboarding = false, packageAccessPolicy = false, { autoLogin = false } = {}) {
+async function fixture(t, pmsStaffOnboarding = false, packageAccessPolicy = false, { autoLogin = false, tagtogIamOnly = false } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'tagtog-iam-routing-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const accountsFile = path.join(directory, 'modern-accounts.json');
@@ -205,6 +205,7 @@ async function fixture(t, pmsStaffOnboarding = false, packageAccessPolicy = fals
   }
   const config = {
     portalOrigin, iamBaseUrl: modern, legacyIamBaseUrl: legacy, modernIamAccountsFile: accountsFile, companyId: 1,
+    tagtogIamOnly,
     packageAccessPolicy,
     ...lookupConfiguration,
     ...(pmsStaffOnboarding && { accountActivationRosterFile: rosterFile, pmsStaffOnboarding })
@@ -274,6 +275,21 @@ test('PMS member uses the same portal origin, the live IAM grant and the exact c
   assert.equal((await f.request('/launch/pms', auth)).status, 403);
   assert.equal((await f.request(authorizePath, auth)).status, 403);
   assert.ok(f.calls.every(call => call.origin===modern));
+});
+
+test('migrated portal signs in PMS staff on the main form without contacting the old IAM', async t => {
+  const f = await fixture(t, true, true, { tagtogIamOnly: true, autoLogin: true });
+  await fs.writeFile(f.accountsFile, JSON.stringify([administrator]));
+  const auth = await f.login(member);
+  assert.deepEqual(auth.session.apps.map(app => app.id), ['pms']);
+  assert.equal((await f.request('/launch/pms', auth)).status, 303);
+  assert.equal((await f.request(authorizePath, auth)).status, 303);
+  assert.equal((await f.logout(auth)).status, 200);
+  assert.equal((await f.attempt(existing)).status, 401);
+  assert.equal((await f.attempt(member, 'invalid')).status, 401);
+  f.state.modernOffline = true;
+  assert.equal((await f.attempt(member)).status, 503);
+  assert.ok(f.calls.every(call => call.origin === modern && call.route !== lookupRoute));
 });
 
 test('legacy remains portal-only, preserves its directory and cannot enter app or admin routes', async t => {

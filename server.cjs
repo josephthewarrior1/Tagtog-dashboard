@@ -3,6 +3,7 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const {setTimeout: delay} = require('node:timers/promises');
 const {createCentralPermissions,requestRoute:centralPermissionRoute,rosterRoute:centralRosterRoute}=require('./central-permissions.cjs');
 const {readCompanyReadiness}=require('./company-readiness.cjs');
 const {createDataSync,settingsFor,SyncError}=require('./company-sync.cjs');
@@ -33,6 +34,44 @@ const localPageCsp="default-src 'none'; script-src 'self'; style-src 'self'; img
 const defaultIamTimeoutMs=8000;
 const maxModernLoginTimeoutMs=50000;
 const maxModernInitialIdentityTimeoutMs=15000;
+const authOperations = new Map([
+  ['/api/auth/login', 'login'], ['/api/auth/refresh', 'refresh'], ['/api/sso/authorize', 'authorize'],
+  ['/api/me', 'identity'], ['/api/me/applications', 'applications'],
+  ['/api/me/systems', 'systems'], ['/api/me/permissions', 'permissions']
+]);
+const connectFailures = new Set(['ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
+const interruptedReads = new Set(['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT', 'ETIMEDOUT']);
+const temporaryStatuses = new Set([502, 503, 504]);
+const authUnavailable = 'Layanan masuk TAGTOG sedang terganggu. Coba lagi sebentar.';
+
+async function fetchAuth(fetch, url, options, operation) {
+  // Keep one deadline across both attempts. Never replay a password or a
+  // rotating refresh token if the first request may have reached IAM.
+  const read = options.method === 'GET';
+  for (let attempt = 1; ; attempt++) {
+    let response;
+    let reason;
+    let safeToRetry;
+    try {
+      response = await fetch(url, options);
+      if (response.status < 500) return response;
+      reason = 'HTTP_' + response.status;
+      safeToRetry = read && temporaryStatuses.has(response.status) && !response.headers.has('retry-after');
+      await response.body?.cancel().catch(() => {});
+    } catch (error) {
+      const code = error.cause?.code ?? error.code;
+      const beforeConnect = connectFailures.has(code);
+      const interrupted = interruptedReads.has(code);
+      reason = beforeConnect || interrupted ? code : options.signal.aborted ? 'deadline' : 'transport';
+      safeToRetry = beforeConnect || (read && interrupted);
+    }
+    const retry = attempt === 1 && safeToRetry && !options.signal.aborted;
+    console.warn('[portal-auth]', {operation, reason, attempt, retry});
+    if (!retry) throw new HttpError(503, authUnavailable);
+    await delay(150);
+    if (options.signal.aborted) throw new HttpError(503, authUnavailable);
+  }
+}
 const adminPasswordRoute=/^\/users\/([1-9]\d*)\/password$/;
 const platformAdminRoute=/^\/platform-admins(?:\/([1-9]\d*)(\/password)?)?$/;
 const tagtogAdminPackageRoute=/^\/api\/tagtog-admin\/companies\/([1-9]\d*)\/(package|ems-staff-setup)$/;
@@ -412,9 +451,16 @@ function createPortalServer(options={}) {
     if (!/^[A-Za-z0-9_-]{43}$/.test(supplied) || !crypto.timingSafeEqual(Buffer.from(supplied),Buffer.from(expected))) throw new HttpError(403,'Reload the portal and try again.');
   }
   async function upstream(base, endpoint, {token,method='GET',body,timeoutMs=defaultIamTimeoutMs,includeStatus=false}={}) {
+    const options = {method, headers:{Accept:'application/json',...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},
+      ...(body?{body:JSON.stringify(body)}:{}), signal:AbortSignal.timeout(timeoutMs), redirect:'error'};
+    const operation = authOperations.get(endpoint);
     let response;
-    try {response=await config.fetch(base+endpoint,{method,headers:{Accept:'application/json',...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(timeoutMs),redirect:'error'});}
-    catch {throw new HttpError(503,'The sign-in service is unavailable. Try again shortly.');}
+    if (operation) {
+      response = await fetchAuth(config.fetch, base + endpoint, options, operation);
+    } else {
+      try { response = await config.fetch(base + endpoint, options); }
+      catch { throw new HttpError(503,'The sign-in service is unavailable. Try again shortly.'); }
+    }
     let payload=null;
     const passwordChange=endpoint==='/api/me/password'||officeStaffPasswordRoute.test(endpoint)||
       endpoint.match(tagtogAdminStaffRoute)?.[3]==='password'||
@@ -460,7 +506,10 @@ function createPortalServer(options={}) {
   const canChangePassword = session => session.issuer===routing.modern;
   async function selectIam(email, pmsStaff=false) {
     try {return await (pmsStaff ? routing.selectPms(email) : routing.select(email));}
-    catch {throw new HttpError(503,'The sign-in service is unavailable. Try again shortly.');}
+    catch {
+      console.warn('[portal-auth]', {operation:'routing', reason:'roster'});
+      throw new HttpError(503, authUnavailable);
+    }
   }
   async function resolveLoginIssuer(email, pmsStaff) {
     const issuer=await selectIam(email,pmsStaff);
@@ -2160,6 +2209,33 @@ function createPortalServer(options={}) {
       const status=known?error.status:500;
       const message=known?error.message:'The portal could not complete this request.';
       if(request.url.startsWith('/api/'))return json(res,status,{error:{message,...(known&&error.code?{code:error.code}:{}),...(error instanceof SyncError&&error.details?{details:error.details}:{})}});
+      if (temporaryStatuses.has(status) && request.method === 'GET' && request.url.startsWith('/sso/authorize?') && acceptsHtml(request)) {
+        res.writeHead(status, {'Content-Type':'text/html; charset=utf-8', 'Cache-Control':'no-store',
+          'Content-Security-Policy':localPageCsp, Vary:'Accept'});
+        // An empty relative link reloads this validated SSO request, including
+        // its original state and challenge, without reflecting either in HTML.
+        return res.end(`<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Sesi belum bisa diperiksa · TAGTOG</title>
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/auth.css">
+</head>
+<body class="auth-page">
+  <main class="auth-form-panel auth-denied-panel">
+    <img class="auth-denied-brand" src="/assets/tagtog-logo.svg" width="132" height="29" alt="TAGTOG">
+    <div class="auth-form-wrap">
+      <h1>Sesi belum bisa diperiksa</h1>
+      <p class="auth-intro">Koneksi ke layanan masuk TAGTOG sedang terganggu. Coba lagi untuk melanjutkan ke aplikasi.</p>
+      <a class="auth-denied-link" href="">Coba lagi</a>
+      <p class="auth-help"><a href="/">Kembali ke TAGTOG</a></p>
+    </div>
+  </main>
+</body>
+</html>`);
+      }
       if(status===403 && applicationAccessSession && error.code!=='PASSWORD_CHANGE_REQUIRED') {
         res.setHeader('Vary','Accept');
         if(acceptsHtml(request)) {

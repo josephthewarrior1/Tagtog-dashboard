@@ -54,7 +54,9 @@
       const response=await fetch('/api/auth/login',{
         method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({email:email.value.trim(),password:password.value,returnTo,...(pmsWorkspace&&{workspace:'pms'}),...(office&&{office})}),
-        signal:AbortSignal.timeout(pmsWorkspace||office?65000:15000)
+        // The general form can also use the office IAM. Allow for routing,
+        // the configured credential check and the initial identity request.
+        signal:AbortSignal.timeout(70000)
       });
       const result=await response.json().catch(()=>null);
       if(!response.ok){

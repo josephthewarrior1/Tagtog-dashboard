@@ -48,7 +48,11 @@ async function readAccounts(filename, allowEmpty = false) {
 }
 
 function createIamRouting(config) {
-  const enabled = config.legacyIamBaseUrl !== undefined || config.modernIamAccountsFile !== undefined;
+  if (config.tagtogIamOnly !== undefined && typeof config.tagtogIamOnly !== 'boolean') {
+    throw new Error('Invalid TAGTOG IAM mode');
+  }
+  const tagtogOnly = config.tagtogIamOnly === true;
+  const enabled = tagtogOnly || config.legacyIamBaseUrl !== undefined || config.modernIamAccountsFile !== undefined;
   const rosterFile = config.accountActivationRosterFile;
   const pmsStaffEnabled = rosterFile !== undefined;
   const pmsStaffOnboarding = config.pmsStaffOnboarding === true;
@@ -64,12 +68,14 @@ function createIamRouting(config) {
     select: async () => config.iamBaseUrl, selectPms: async () => null
   };
   const modern = routedOrigin(config.iamBaseUrl);
-  const legacy = routedOrigin(config.legacyIamBaseUrl);
+  // After migration the central IAM owns every login, including newly created staff.
+  // Dropping the old issuer also prevents restoration of its persisted sessions.
+  const legacy = tagtogOnly ? null : routedOrigin(config.legacyIamBaseUrl);
   const portal = config.portalOrigin && new URL(config.portalOrigin).origin;
-  if (modern===legacy || modern===portal || legacy===portal) throw new Error('IAM origins overlap');
+  if (modern===legacy || modern===portal || (legacy && legacy===portal)) throw new Error('IAM origins overlap');
   const filename = config.modernIamAccountsFile;
-  if (typeof filename !== 'string' || !path.isAbsolute(filename)) throw new Error('Invalid modern IAM accounts file path');
-  if (pmsStaffEnabled && path.resolve(rosterFile) === path.resolve(filename)) {
+  if (!tagtogOnly && (typeof filename !== 'string' || !path.isAbsolute(filename))) throw new Error('Invalid modern IAM accounts file path');
+  if (!tagtogOnly && pmsStaffEnabled && path.resolve(rosterFile) === path.resolve(filename)) {
     throw new Error('PMS staff routing requires a separate roster');
   }
   return {
@@ -79,10 +85,11 @@ function createIamRouting(config) {
     pmsStaffEnabled,
     pmsStaffOnboarding,
     async validate() {
-      await readAccounts(filename);
+      if (!tagtogOnly) await readAccounts(filename);
       if (pmsStaffEnabled) await readAccounts(rosterFile, true);
     },
     async select(email) {
+      if (tagtogOnly) return modern;
       return (await readAccounts(filename)).has(normalizeEmail(email)) ? modern : legacy;
     },
     async selectPms(email) {
@@ -92,6 +99,7 @@ function createIamRouting(config) {
 }
 
 function loginLookupKeyFiles(config, routing) {
+  if (config.tagtogIamOnly === true) return null;
   const {modernLoginLookupKeyFile:modern,legacyLoginLookupKeyFile:legacy}=config;
   if (modern===undefined&&legacy===undefined) return null;
   if (!routing.enabled||config.packageAccessPolicy!==true

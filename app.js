@@ -448,11 +448,24 @@
 
   if (/Mac|iPhone|iPad/.test(navigator.platform)) $("#search-shortcut").textContent = "⌘ K";
   sidebar.inert = mobileQuery.matches;
+  function showSessionRetry() {
+    const message = $('#workspace-error');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Coba lagi';
+    retry.addEventListener('click', loadSession);
+    message.replaceChildren('Sesi TAGTOG belum bisa diperiksa. ', retry);
+    message.hidden = false;
+  }
   async function loadSession() {
     const generation=++sessionGeneration;sessionRequest?.abort();const request=new AbortController();sessionRequest=request;
     try {
-      const response=await fetch('/api/session',{cache:'no-store',signal:request.signal});
+      const response=await fetch('/api/session',{cache:'no-store',signal:request.signal}).catch(() => null);
       if(generation!==sessionGeneration)return;
+      if (!response || [502, 503, 504].includes(response.status)) {
+        showSessionRetry();
+        return;
+      }
       if(response.status===401){
         account.setSession(null);
         location.assign(nestedWorkspaceView ? '/login?returnTo=' + encodeURIComponent(workspaceReturnTo) : '/login');
