@@ -100,6 +100,20 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
  async function source(session,company,id){const value=owned(company,'pms',await native(session,company,'pms','/api/integrations/tagtog/projects/'+id));check(value.id===id&&typeof value.sourceHash==='string'&&/^[a-f0-9]{64}$/.test(value.sourceHash),502,'Snapshot proyek PMS tidak valid.');return value;}
  const linkRoute=id=>'/api/integrations/tagtog/projects/'+id+'/link';
  async function readLink(session,company,app,id){const value=await native(session,company,app,linkRoute(id),{signed:true});return value===null?null:owned(company,app,value);}
+ // An EMS-only office link can be a legitimate interrupted import, or a
+ // project number reused after migration. Only resume the original source.
+ function needsSourceCheck(project,ems,crm){
+  return ems?.managed===false && ems.clientAccountId===null && !crm && !project.links;
+ }
+ const sourceMismatch='Tautan lama di EMS tidak cocok dengan proyek PMS saat ini. Minta admin memeriksa sumber event. Peserta belum diimpor.';
+ function officeHash(project,event){
+  if(!validScopedSchedule(event))return null;
+  const schedule={startAt:new Date(event.startAt).toISOString(),endAt:new Date(event.endAt).toISOString(),timezone:event.timezone};
+  return sha(canonical({projectId:project.id,name:project.name,schedule,clientAccountId:null}));
+ }
+ function matchesOfficeSource(project,ems,event){
+  return event?.id===ems.eventId && typeof ems.sourceHash==='string' && officeHash(project,event)===ems.sourceHash;
+ }
  function emsSource(snapshot){const{companyId,datasetId,event,registrations,attendanceIncluded}=snapshot;for(const r of registrations){check(positive(r.registrationId)&&(r.participantId==null||positive(r.participantId)),502,'ID peserta EMS tidak valid.');check(r.registeredAt==null||validRegisteredAt(r.registeredAt),502,'Waktu registrasi EMS harus memiliki zona waktu yang jelas.');}check(new Set(registrations.map(r=>r.registrationId)).size===registrations.length,409,'Snapshot EMS memiliki ID pendaftaran berulang.');return{companyId,datasetId,event:{...event,timezone:event.timezone||'UTC'},registrations:[...registrations].sort((a,b)=>a.registrationId-b.registrationId),attendanceIncluded};}
  function crmDigest(project,snapshot){return sha(canonical({pms:project.sourceHash,ems:registrationBusinessSnapshot(snapshot)}));}
  function day(instant,timezone){const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(instant)).map(p=>[p.type,p.value]));return parts.year+'-'+parts.month+'-'+parts.day;}
@@ -154,6 +168,10 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
   const eventGrant=await eventSyncGrant(session,company,access,project.id,emsLink?.eventId,!!metadata && !pilot,entry?.eventId);
   const accountId=emsAccountForSync(access,emsLink,selection.ems,rentalOnly||options.isServiceSession?.(session),eventGrant);
   const targetEventId=emsLink?.eventId||selection.ems.targetEventId;let snapshot=null;
+  if(needsSourceCheck(project,emsLink,crmLink)){
+   const event=await native(session,company,'ems','/api/events/'+targetEventId);
+   check(matchesOfficeSource(project,emsLink,event),409,sourceMismatch);
+  }
   if(targetEventId){const raw=owned(company,'ems',await native(session,company,'ems','/api/integrations/tagtog/events/'+targetEventId+'/snapshot',{signed:true}));check(Array.isArray(raw.registrations),502,'Snapshot peserta EMS tidak valid.');if(metadata && !emsLink)check(!raw.link,409,'Event EMS ini sudah terhubung ke proyek lain.');snapshot=emsSource(raw);}
   if(snapshot)check(snapshot.event?.id===targetEventId&&Array.isArray(snapshot.registrations)&&snapshot.registrations.length<=2000,502,'Snapshot EMS tidak valid atau terlalu besar.');
   pilot?.validateSnapshot(snapshot);
@@ -161,6 +179,7 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
   if(snapshot&&(!emsLink||emsLink.managed===false))check(Date.parse(schedule.startAt)===Date.parse(snapshot.event.startAt)&&Date.parse(schedule.endAt)===Date.parse(snapshot.event.endAt)&&schedule.timezone===snapshot.event.timezone,409,'Event lama hanya dihubungkan. Jadwalnya tetap mengikuti data EMS yang sudah ada.');
   check(typeof project.name==='string'&&project.name.trim().length>0&&project.name.trim().length<=200,400,'Nama proyek harus berisi 1â€“200 karakter agar dapat dipakai sebagai event EMS.');
   const emsBody={sourceProjectId:project.id,sourceHash:sha(canonical({projectId:project.id,name:project.name,schedule,clientAccountId:accountId})),expectedVersion:emsLink?.version??0,clientAccountId:accountId,targetEventId:targetEventId||null,project:{name:project.name,...schedule}};
+  if(needsSourceCheck(project,emsLink,crmLink))check(emsBody.sourceHash===emsLink.sourceHash,409,sourceMismatch);
   const event=snapshot?.event||{id:null,...schedule};const crmTarget=crmLink?.eventId||selection.crm.targetEventId;
   const customer=crmLink?crmLink.crmClientCompanyId??null:selection.crm.clientCompanyId;
   if(crmLink)check(selection.crm.clientCompanyId===null||selection.crm.clientCompanyId===customer,409,'Hubungan pelanggan CRM yang sudah tersimpan tidak dapat diganti.');
@@ -349,6 +368,13 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
     if(!candidates.length)return [];
     const grant=await eventSyncGrant(session,c,access,project.id,ems?.eventId,!pilot,eventId);
     const clientAccountId=emsAccountForSync(access,ems,{targetEventId:candidates[0].id},false,grant);
+    if(needsSourceCheck(project,ems,crm)){
+     const detail=await native(session,c,'ems','/api/events/'+ems.eventId);
+     if(!matchesOfficeSource(project,ems,detail)){
+      if(projectId)throw new SyncError(409,sourceMismatch);
+      return [];
+     }
+    }
     return candidates.map(e=>({projectId:project.id,projectName:project.name,eventId:e.id,name:e.name,
       clientAccountId,crmClientCompanyId:crm?.crmClientCompanyId??null}));
    }catch(error){
@@ -435,6 +461,11 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
     if(project.links&&project.links.crm?.eventId!==eventId)return [];
     const link=await readLink(session,company,'crm',project.id);
     if(link&&link.eventId!==eventId)return [];
+    if(!link&&!project.links&&linkedProjects.has(project.id)){
+     const ems=await readLink(session,company,'ems',project.id);
+     const event=eligible.find(e=>e.projectId===project.id && e.emsEventId===ems?.eventId);
+     if(!event||!matchesOfficeSource(project,ems,{...event,id:event.emsEventId}))return [];
+    }
     return eligible.filter(event=>(!current||current.emsEventId===event.emsEventId)&&
      (event.projectId===null||event.projectId===project.id)&&
      (!project.links?.ems||project.links.ems.eventId===event.emsEventId)&&
@@ -488,6 +519,10 @@ function createDataSync(options){const settings=options.settings||null,pilot=opt
    typeof event.timezone==='string'&&event.timezone.trim(),409,'Jadwal atau zona waktu event EMS belum tersedia.');
   const schedule={startAt:new Date(event.startAt).toISOString(),endAt:new Date(event.endAt).toISOString(),timezone:event.timezone};
   const sourceHash=sha(canonical({projectId,name:project.name,schedule,clientAccountId:null}));
+  if(!setupOnly&&!crmLink&&!project.links&&choice.projectId!==null){
+   const ems=await readLink(session,company,'ems',projectId);
+   check(ems?.eventId===emsEventId&&ems.sourceHash===sourceHash,409,sourceMismatch);
+  }
   const savedAccess=parseCrmSetup(company,crmEventId,await native(session,company,'ems',setupRoute(company,crmEventId),{
    method:'POST',signed:true,body:{projectId,emsEventId,expectedVersion,picSubjects:selected.map(pic=>pic.iamSubject),
     sourceHash,project:{name:project.name,...schedule}}

@@ -172,6 +172,7 @@ function syntheticBridge(assigned=false,fixtureIds={}){
         }
         if(!state.access.canSyncCrm&&!state.sourceOwner)return Response.json({message:'Izin sumber tidak ada'},{status:403});
         return response(owned('ems',{crmEventId,sources:[{emsEventId,name:state.emsEvent.name,projectId:state.setup?.projectId??null,
+          startAt:state.emsEvent.startAt,endAt:state.emsEvent.endAt,timezone:state.emsEvent.timezone,
           version:state.setup?.version??0}]}));
       }
       if(assigned && app==='ems' && pathname===`/api/integrations/tagtog/crm-events/${apps.crm.datasetId}/${crmEventId}/setup`){
@@ -287,13 +288,40 @@ test('CRM admin saves an EMS source and selected PIC without importing, then rev
   await assert.rejects(bridge.crmSources(session,'crm-clone',crmEventId),e=>e.status===403);
 });
 
+test('reused PMS number cannot resume an old EMS-only link, including confirmation in an open tab',async t=>{
+  const {bridge,state,session}=syntheticBridge(true,{selfServiceSetup:true,setupCrmEventIds:[crmEventId]});
+  t.after(()=>bridge.close());
+  state.contextOverride={canBindSource:true};
+  const setup={projectId,emsEventId,crmEventId,crmClientId:'crm-clone',expectedVersion:0,picUserIds:[12]};
+  const input={...selected,crmEntry:{clientId:'crm-clone',eventId:crmEventId}};
+  await bridge.saveCrmSetup(session,setup);
+  assert.equal((await bridge.crmSetup(session,'crm-clone',crmEventId)).sources.length,1);
+  const preview=await bridge.preview(session,input);
+  state.project.name='Unrelated project after migration';
+  state.requests.length=0;
+  assert.deepEqual((await bridge.crmSetup(session,'crm-clone',crmEventId)).sources,[]);
+  const conflict=e=>e.status===409&&/Tautan lama/.test(e.message)&&/belum diimpor/.test(e.message);
+  await assert.rejects(bridge.saveCrmSetup(session,{...setup,expectedVersion:1}),conflict);
+  await assert.rejects(bridge.crmSources(session,'crm-clone',crmEventId),conflict);
+  await assert.rejects(bridge.preview(session,input),conflict);
+  const pending=await bridge.apply(session,preview.previewToken);
+  await bridge.waitForIdle();
+  assert.equal((await bridge.job(session,pending.id)).status,'CONFLICT');
+  assert(!state.requests.some(r=>/\/(snapshot|ensure|apply)$/.test(r.pathname)));
+  assert.equal(state.crmRows.size,0);
+  state.project.name='Synthetic PMS';
+  assert.equal((await bridge.crmSources(session,'crm-clone',crmEventId)).sources.length,1);
+});
+
 test('assigned PIC can choose a permitted PMS/EMS pair on an unlinked CRM event, preview and repeat without duplicates',async()=>{
   const projectId=102,emsEventId=502,crmEventId=602;
   const {bridge,state,session,pilot}=syntheticBridge(true,{projectId,emsEventId,crmEventId});
   const app=pilot.settings.companies[0].apps.ems;
   const source={projectId,projectName:state.project.name,eventId:emsEventId,name:event.name,clientAccountId:null,crmClientCompanyId:null};
   const input={projectId,ems:{targetEventId:emsEventId},crm:{targetEventId:crmEventId},contactLinks:[],crmEntry:{clientId:'crm-clone',eventId:crmEventId}};
-  state.emsLink={companyId,datasetId:app.datasetId,eventId:emsEventId,version:1,clientAccountId:null,managed:false};
+  const sourceHash=crypto.createHash('sha256').update(JSON.stringify({clientAccountId:null,name:state.project.name,projectId,
+    schedule:{endAt:new Date(event.endAt).toISOString(),startAt:new Date(event.startAt).toISOString(),timezone:event.timezone}})).digest('hex');
+  state.emsLink={companyId,datasetId:app.datasetId,eventId:emsEventId,version:1,clientAccountId:null,managed:false,sourceHash};
   state.access.canSyncCrm=false;
   state.extraProjects=[{...state.project,id:projectId+1,name:'Invisible source'}];
   assert.deepEqual((await bridge.crmSources(session,'crm-clone',crmEventId)).sources,[]);

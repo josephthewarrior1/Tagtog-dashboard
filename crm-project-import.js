@@ -97,7 +97,7 @@ async function loadProjects() {
     for (const project of projects.values()) {
       el('project').add(new Option([project.name, project.addOn, '#' + project.id].join(' · '), String(project.id)));
     }
-    message(projects.size ? '' : 'Belum ada proyek PMS dengan add-on yang dapat Anda akses. Pilih dan simpan add-on pada proyek di PMS, lalu muat ulang.');
+    message(projects.size ? '' : 'Belum ada proyek PMS dengan add-on yang dapat Anda akses. Pilih dan simpan add-on pada proyek di PMS, lalu muat ulang. Jika add-on sudah ada, minta Admin PMS memeriksa akses Anda ke proyek tersebut.');
     el('reload').hidden = projects.size > 0;
   } catch (err) {
     message(err.message, 'error');

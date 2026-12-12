@@ -27,6 +27,9 @@ function fixture(access, link = null, service = false) {
       if (app==='pms' && pathname.endsWith('/projects/1')) return Response.json(wrap(app,{id:1,name:'Expo',sourceHash:'a'.repeat(64),links:null}));
       if (pathname.endsWith('/projects/1/link')) return Response.json(app==='ems' && link ? wrap(app,link) : null);
       if (app==='ems' && pathname==='/api/my-access') return Response.json(access);
+      if (app==='ems' && pathname==='/api/events/4') return Response.json({
+        id:4,startAt:'2026-11-26T01:00:00Z',endAt:'2026-11-26T03:00:00Z',timezone:'Asia/Jakarta'
+      });
       if (app==='ems' && pathname.endsWith('/events/4/snapshot')) return Response.json(wrap(app,{
         event:{id:4,startAt:'2026-11-26T01:00:00Z',endAt:'2026-11-26T03:00:00Z',timezone:'Asia/Jakarta'},registrations:[],attendanceIncluded:true
       }));
@@ -65,7 +68,10 @@ test('workspace staff need explicit sync permission and cannot select a rental a
 });
 
 test('a workspace link can be reused and a rental admin cannot claim it', async () => {
-  const link={eventId:4,managed:false,clientAccountId:null};
+  const sourceHash=require('node:crypto').createHash('sha256').update(JSON.stringify({
+    clientAccountId:null,name:'Expo',projectId:1,schedule:{endAt:'2026-11-26T03:00:00.000Z',startAt:'2026-11-26T01:00:00.000Z',timezone:'Asia/Jakarta'}
+  })).digest('hex');
+  const link={eventId:4,managed:false,clientAccountId:null,sourceHash};
   const f=fixture(workspace,link);
   assert.equal((await f.bridge.preview(f.session,{...selected,ems:{}})).ems.action,'SYNC');
   const rental=fixture({scope:'CLIENT',account:{id:2,writable:true,memberRole:'CLIENT_ADMIN'}},link);

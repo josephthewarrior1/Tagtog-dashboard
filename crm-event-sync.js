@@ -105,8 +105,8 @@ function showSources(result) {
   showLinkedSource();
   if (state.sources.length) message('');
   else {
-    message(state.linked ? 'Sumber EMS untuk event ini belum tersedia bagi akunmu. Minta admin kantor memeriksa izin sync pada event EMS yang terhubung.' :
-      'Belum ada event EMS yang bisa kamu pilih. Minta admin kantor memeriksa izin sync dan hubungan proyek PMS dengan event EMS.');
+    message(state.linked ? 'Sumber EMS untuk event ini belum tersedia bagi akunmu. Minta Admin CRM memeriksa izin sync PIC pada event yang terhubung, lalu muat ulang.' :
+      'Belum ada event EMS yang bisa kamu pilih. Minta Admin CRM memeriksa sumber EMS dan penugasan PIC untuk event ini, lalu muat ulang.');
     el('retry-sources').hidden = false;
   }
 }
@@ -338,7 +338,8 @@ el('source').onsubmit = async event => {
         Number(result.project.id) !== source.projectId || !Array.isArray(result.ems.participants) ||
         result.ems.registrationCount !== result.ems.participants.length) throw new Error('Daftar peserta belum bisa diverifikasi. Muat ulang event dan coba lagi.');
     state.preview = result; renderReview(result);
-    message(result.canApply ? '' : 'Periksa data yang ditandai lalu ulangi pratinjau.');
+    message(!state.rows.length ? 'Belum ada peserta di sumber EMS ini. Periksa pilihan event atau ulangi pratinjau setelah peserta mendaftar.' :
+      result.canApply ? '' : 'Periksa data yang ditandai lalu ulangi pratinjau.');
     expiryTimer = setTimeout(() => { state.preview = null; controls(); message('Pratinjau kedaluwarsa. Klik Preview peserta lagi.'); }, Math.max(0, Date.parse(result.expiresAt) - Date.now()));
   } catch (err) { message(err.message, 'error'); }
   finally { state.busy = false; controls(); }

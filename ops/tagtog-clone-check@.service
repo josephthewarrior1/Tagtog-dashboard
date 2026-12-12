@@ -1,0 +1,15 @@
+[Unit]
+Description=TAGTOG clone %i
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tagtog-clone-check.py %i
+UMask=0077
+Environment=LC_ALL=C
+PrivateTmp=yes
+NoNewPrivileges=yes
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=45min

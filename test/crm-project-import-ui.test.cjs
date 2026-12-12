@@ -96,6 +96,7 @@ test('missing access and empty projects offer a reload and never permit confirma
   assert.equal(ui.el('reload').hidden, false);
   await ui.el('reload').onclick();
   assert.match(ui.el('notice').textContent, /Pilih dan simpan add-on pada proyek di PMS/);
+  assert.match(ui.el('notice').textContent, /Admin PMS memeriksa akses/);
   assert.equal(ui.el('project').disabled, true);
   assert.equal(ui.el('preview').disabled, true);
   await ui.apply();

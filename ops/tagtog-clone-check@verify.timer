@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly isolated restore of latest TAGTOG clone data backup
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00 Asia/Jakarta
+RandomizedDelaySec=180
+
+[Install]
+WantedBy=timers.target
