@@ -1,1 +1,4 @@
 *.sh text eol=lf
+ops/*.py text eol=lf
+ops/*.service text eol=lf
+ops/*.timer text eol=lf
