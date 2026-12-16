@@ -86,6 +86,7 @@ test('private bridge enforces mTLS and only forwards intended clone SSO requests
   const tokenLifetime = 900;
   const browserLifetime = 180 * 86400;
   const tokenAt = now => jwt({sub: check.subject, sid: check.ssoSessionId, iat: now, exp: now + tokenLifetime});
+  const officeAuth = 'Bearer ' + jwt({iss:client.issuer, sub:'78', roles:['STAFF']});
   const upstreamServer = destination => http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
@@ -103,6 +104,16 @@ test('private bridge enforces mTLS and only forwards intended clone SSO requests
           data.renewedExpiresIn = tokenLifetime;
         }
       }
+      return res.writeHead(200, {'Content-Type':'application/json'}).end(JSON.stringify({data}));
+    }
+    if (req.url === '/api/me' || req.url === '/api/office/staff') {
+      if (req.headers.authorization !== officeAuth) return res.writeHead(403).end('private error');
+      const company = {id: behavior === 'other-office' ? 2 : 1, status:'ACTIVE'};
+      const user = {id:32, fullName:'Pilot', email:'pilot@example.test', officeAdmin:behavior === 'protected',
+        status:'ACTIVE', packageAccess:{mode:'RESTRICTED',applications:['EMS','PMS']}, private:'not forwarded'};
+      const data = req.url === '/api/me'
+        ? {id:78, status:'ACTIVE', officeAdmin:behavior !== 'not-owner',company,email:'owner@example.test'}
+        : {company, applications:['PMS','EMS'], users:[{...user,id:31,email:'unrelated@example.test'}, user]};
       return res.writeHead(200, {'Content-Type':'application/json'}).end(JSON.stringify({data}));
     }
     if (req.url === staff) {
@@ -237,6 +248,35 @@ test('private bridge enforces mTLS and only forwards intended clone SSO requests
   const forged = staffAuthorization.replace(/syntheticSignature$/,'rejectedByIam');
   assert.equal((await request(http, relay, staff, {method:'GET',headers:{Authorization:forged}})).status,403);
 
+  const officeListener = await listen(createIamBridge('listener',
+    {...options('server', 'clone.invalid', upstreamPort),staffUpstreamPort,enableOfficeStaff:true}));
+  const officeRelay = await listen(createIamBridge('relay',
+    {...options('client', 'bridge.invalid', officeListener),enableOfficeStaff:true}));
+  const owner = {method:'GET', headers:{Authorization:officeAuth, 'X-Tagtog-Office-Staff':'1/32'}};
+  behavior = 'ok';
+  assert.equal((await request(http,relay,'/api/office/staff',owner)).status,404);
+  const actor = await request(http,officeRelay,'/api/me',owner);
+  assert.equal(actor.status,200);
+  assert.deepEqual(JSON.parse(actor.body).data,{id:78,status:'ACTIVE',officeAdmin:true,company:{id:1,status:'ACTIVE'}});
+  const selected = await request(http,officeRelay,'/api/office/staff',owner);
+  assert.equal(selected.status,200);
+  assert.equal(selected.headers['cache-control'],'no-store');
+  assert.equal(requests.at(-1).destination,'staff');
+  assert.equal(requests.at(-1).headers['x-tagtog-office-staff'],undefined);
+  assert.deepEqual(JSON.parse(selected.body).data,{company:{id:1},applications:['EMS'],users:[{
+    id:32,fullName:'Pilot',email:'pilot@example.test',officeAdmin:false,status:'ACTIVE',
+    packageAccess:{mode:'RESTRICTED',applications:['EMS']}}]});
+  assert.equal((await request(http,officeRelay,'/api/office/staff',{...owner,method:'PUT'})).status,405);
+  assert.equal((await request(http,officeRelay,'/api/office/staff',{method:'GET',headers:{Authorization:officeAuth}})).status,400);
+  for (const scope of ['2/32','1/78','1/999']) {
+    const options = {...owner, headers:{...owner.headers, 'X-Tagtog-Office-Staff':scope}};
+    assert.equal((await request(http,officeRelay,'/api/office/staff',options)).status,403);
+  }
+  for (const [state,route] of [['protected','/api/office/staff'],['other-office','/api/me'],
+    ['other-office','/api/office/staff'],['not-owner','/api/me']]) {
+    behavior = state;
+    assert.equal((await request(http,officeRelay,route,owner)).status,403);
+  }
   behavior = 'redirect';
   const redirect = await request(http, relay, endpoint, {body: check});
   assert.equal(redirect.status, 502);

@@ -50,7 +50,7 @@ function runPortal() {
   }
   function forward(port,alias) {
     return listen(net.createServer(s=>{
-      const remote=net.connect(8080,alias);
+      const remote=alias.startsWith('/') ? net.connect({path:alias}) : net.connect(8080,alias);
       s.on('error',()=>remote.destroy());remote.on('error',()=>s.destroy());s.on('close',()=>remote.destroy());
       remote.pipe(s).pipe(remote);
     }),port,'127.0.0.1');
@@ -72,8 +72,11 @@ function runPortal() {
     children.push(child);child.on('error',()=>stop(1));child.on('exit',code=>stop(code||1));
   }
   (async()=>{
+    const emsStaff = portalConfig.nativeApplicationProfiles?.some(profile =>
+      profile.companyId === portalConfig.companyId && profile.app === 'ems' &&
+      profile.baseUrl === 'http://127.0.0.1:18061' && profile.provisioningOnly === true);
     await Promise.all([forward(16986,'move-live-iam'),forward(16882,'move-live-pms'),
-      forward(18057,'move-live-crm'),forward(18061,'move-live-ems'),forward(16886,'move-live-activation'),
+      forward(18057,'move-live-crm'),forward(18061,emsStaff ? '/run/tagtog-staff/ems.sock' : 'move-live-ems'),forward(16886,'move-live-activation'),
       listen(http.createServer(directoryRead),19681,ip[0].address)]);
     start(root+'/directory/docker/local/directory/directory-server.mjs',{
       TAGTOG_DIRECTORY_LOCAL_CONFIG:priv+'/directory.json',TAGTOG_DIRECTORY_BRIDGE_TOKEN:portalConfig.directoryPilot.key,

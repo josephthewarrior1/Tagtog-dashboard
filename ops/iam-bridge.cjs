@@ -107,7 +107,7 @@ function validateBody(endpoint, bytes, clients, enableStaffEntitlements) {
       || BigInt(body.subject) > 9223372036854775807n || !opaqueId.test(body.ssoSessionId))) throw new RequestError(400);
   let checkAdmin = false;
   if (endpoint === '/api/sso/introspect' && !validateApplicationToken(body.token, client)) {
-    if (!enableStaffEntitlements || !looksLikePlatformToken('Bearer ' + body.token, issuer => issuer === client.issuer)) {
+    if (!enableStaffEntitlements || !portalClaims('Bearer ' + body.token, issuer => issuer === client.issuer)?.roles?.includes('SUPER_ADMIN')) {
       throw new RequestError(403);
     }
     checkAdmin = true;
@@ -117,7 +117,7 @@ function validateBody(endpoint, bytes, clients, enableStaffEntitlements) {
   return {checkAdmin, body:Buffer.from(JSON.stringify(forwarded))};
 }
 
-function looksLikePlatformToken(authorization, allowsIssuer) {
+function portalClaims(authorization, allowsIssuer) {
   const token = authorization.length <= 3500 && bearer.exec(authorization);
   if (!token) return false;
   try {
@@ -126,10 +126,62 @@ function looksLikePlatformToken(authorization, allowsIssuer) {
     // This prefilter is an allowlist only; IAM verifies signature, credential version and roles.
     return header.alg === 'RS256' && allowsIssuer(claims.iss) &&
       (claims.aud == null || Array.isArray(claims.aud) && claims.aud.length === 0) &&
-      claims.sid == null && Array.isArray(claims.roles) && claims.roles.includes('SUPER_ADMIN');
+      claims.sid == null && Array.isArray(claims.roles) && claims;
   } catch {
     return false;
   }
+}
+
+function officeLookup(request, clients) {
+  if (request.url !== '/api/me' && request.url !== '/api/office/staff') return null;
+  if (request.method !== 'GET') throw new RequestError(405, 'GET');
+  const field = 'x-tagtog-office-staff';
+  const scope = request.headersDistinct[field]?.length === 1 &&
+    /^([1-9]\d{0,18})\/([1-9]\d{0,18})$/.exec(request.headers[field]);
+  if (!scope || request.headers['transfer-encoding'] ||
+      (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) {
+    throw new RequestError(400);
+  }
+  const [, companyId, subject] = scope;
+  if (!positive(Number(companyId)) || !positive(Number(subject))) throw new RequestError(400);
+  if (request.headersDistinct.authorization?.length !== 1) throw new RequestError(401);
+  const authorization = request.headers.authorization;
+  const claims = portalClaims(authorization, issuer => [...clients.values()].some(client =>
+    client.issuer === issuer && String(client.companyId) === companyId));
+  if (!claims || !positive(Number(claims.sub)) || String(Number(claims.sub)) !== claims.sub ||
+      claims.sub === subject || claims.roles.some(role => ['SUPER_ADMIN', 'TAGTOG_ADMIN'].includes(role))) {
+    throw new RequestError(403);
+  }
+  return {office: request.url, actor: claims.sub, subject, companyId, authorization};
+}
+
+// IAM authenticates each call, including the roster read. Never forward a whole office
+// across the private link or let the caller choose the upstream URL.
+function officeResult(data, expected) {
+  const human = user => user?.status === 'ACTIVE' && (user.actorType === undefined || user.actorType === 'HUMAN') &&
+    (user.platformAdmin === undefined || user.platformAdmin === false) &&
+    (user.roles === undefined || Array.isArray(user.roles) &&
+      user.roles.every(role => !['SUPER_ADMIN','TAGTOG_ADMIN'].includes(role?.code ?? role)));
+  if (data?.company?.id !== Number(expected.companyId)) throw new RequestError(403);
+  const company = {id: data.company.id};
+  if (expected.office === '/api/me') {
+    if (data.id !== Number(expected.actor) || !human(data) || data.officeAdmin !== true ||
+        data.passwordChangeRequired === true || data.company.status !== 'ACTIVE') throw new RequestError(403);
+    return {id: data.id, officeAdmin:true, status:'ACTIVE', company:{...company,status:'ACTIVE'}};
+  }
+  if (!Array.isArray(data.applications) || !data.applications.includes('EMS') || !Array.isArray(data.users)) {
+    throw new RequestError(403);
+  }
+  const matches = data.users.filter(user => user?.id === Number(expected.subject));
+  const user = matches[0], policy = user?.packageAccess;
+  if (matches.length !== 1 || !human(user) || user.officeAdmin !== false || user.manageable === false ||
+      typeof user.email !== 'string' || typeof user.fullName !== 'string' ||
+      !['RESTRICTED','FOLLOW_PACKAGE'].includes(policy?.mode) || !Array.isArray(policy.applications) ||
+      policy.applications.some(code => !appCodes.has(code)) ||
+      (policy.mode === 'FOLLOW_PACKAGE' && policy.applications.length)) throw new RequestError(403);
+  return {company, applications:['EMS'], users:[{id:user.id, email:user.email, fullName:user.fullName,
+    status:'ACTIVE', officeAdmin:false,
+    packageAccess:{mode:policy.mode, applications:policy.applications.filter(code => code === 'EMS')}}]};
 }
 
 function staffLookup(request, enabled, clients) {
@@ -146,8 +198,8 @@ function staffLookup(request, enabled, clients) {
   }
   const authorization = request.headers.authorization;
   if (request.headersDistinct.authorization?.length !== 1) throw new RequestError(401);
-  if (!looksLikePlatformToken(authorization, issuer => [...clients.values()].some(client =>
-    client.issuer === issuer && String(client.companyId) === companyId))) throw new RequestError(403);
+  if (!portalClaims(authorization, issuer => [...clients.values()].some(client =>
+    client.issuer === issuer && String(client.companyId) === companyId))?.roles?.includes('SUPER_ADMIN')) throw new RequestError(403);
   return {subject, companyId, authorization};
 }
 
@@ -196,6 +248,7 @@ function forward({transport, hostname, port, agent, servername}, endpoint, body,
   return new Promise((resolve, reject) => {
     const headers = staff ? {Authorization: staff.authorization, Accept: 'application/json'} :
       {'Content-Type': 'application/json', 'Content-Length': body.length, Accept: 'application/json'};
+    if (staff?.office && transport === https) headers['X-Tagtog-Office-Staff'] = staff.companyId + '/' + staff.subject;
     const request = transport.request({hostname, port, path: endpoint, method: staff ? 'GET' : 'POST', agent, servername,
       signal: AbortSignal.timeout(upstreamTimeout), headers}, async response => {
       try {
@@ -209,12 +262,14 @@ function forward({transport, hostname, port, agent, servername}, endpoint, body,
           response.destroy();
           throw new RequestError(502);
         }
-        const bytes = await collect(response, staff || checkAdmin ? 8 * 1024 : responseLimit, 502);
+        const limit = staff?.office && transport === http ? 2 * 1024 * 1024 : staff || checkAdmin ? 8 * 1024 : responseLimit;
+        const bytes = await collect(response, limit, 502);
         const result = JSON.parse(bytes.toString('utf8'));
         if (!result || typeof result !== 'object' || Array.isArray(result) || !Object.hasOwn(result, 'data')) {
           throw new RequestError(502);
         }
-        const data = staff ? staffResult(result.data, staff) : checkAdmin ? adminResult(result.data) : result.data;
+        const data = staff?.office ? officeResult(result.data,staff) :
+          staff ? staffResult(result.data, staff) : checkAdmin ? adminResult(result.data) : result.data;
         resolve(Buffer.from(JSON.stringify({data})));
       } catch (error) {
         response.destroy();
@@ -266,7 +321,8 @@ function createIamBridge(mode, config) {
     try {
       if (mode === 'listener' && (request.socket.remoteAddress !== config.peerAddress || !request.socket.authorized
           || request.socket.getPeerCertificate().subject?.CN !== config.peerName)) throw new RequestError(403);
-      const staff = staffLookup(request, config.enableStaffEntitlements === true, clients);
+      const staff = staffLookup(request, config.enableStaffEntitlements === true, clients) ||
+        (config.enableStaffEntitlements === true && config.enableOfficeStaff === true && officeLookup(request, clients));
       if (!staff) {
         if (!fields.has(request.url)) throw new RequestError(404);
         if (request.method !== 'POST') throw new RequestError(405);
@@ -305,6 +361,7 @@ if (require.main === module) {
   try {
     const [mode, configFile] = process.argv.slice(2);
     const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    if (process.env.TAGTOG_EMS_OFFICE_STAFF_LOOKUP === 'true') config.enableOfficeStaff = true;
     const server = createIamBridge(mode, config);
     server.on('error', () => { console.error('IAM bridge listener failed.'); process.exitCode = 1; });
     server.listen(config.port, config.host, () => console.log('IAM bridge ready.'));

@@ -8,6 +8,14 @@ Use compatible PMS, CRM and EMS clone builds exposing `GET` and `PUT /api/tagtog
 
 The Portal checks the staff roster and current roles again before saving. IAM grants and native role writes are separate operations. For a partial save, reopen **Kelola**, check the reported application and retry that role. Avoid creating the staff account again.
 
+### EMS on a separate clone host
+
+1. Use the dedicated clone's IAM bridge on both hosts with staff entitlements enabled. Set `TAGTOG_EMS_OFFICE_STAFF_LOOKUP=true` for this pair only. EMS supplies the office and staff IDs on both reads. IAM verifies the session and the bridge returns only the selected employee and EMS grant.
+2. Use `ops/ems_staff_transport.py <original-private-bridge.py> <pms|ems>` as the drop-in entry point for the matching private transport. The adapter verifies the original file digest and retains its mutual TLS, peer and CRM source checks. Test it with `python -B -m unittest test_ems_staff_transport` from `ops`.
+3. On the Portal host pass a single systemd listening Unix socket at `/var/lib/tagtog-portal-staff/ems.sock` to that service. Restrict it to the Portal service UID with mode 0600. Mount its parent read-only at `/run/tagtog-staff` in the Portal container. Keep the CRM client on its original signed route.
+4. Use `ops/live-portal-runner.cjs`. Add one `nativeApplicationProfiles` entry for the matching office with `app` set to `ems`, `baseUrl` set to `http://127.0.0.1:18061` and `provisioningOnly` set to true. Keep launch and scanner URLs unchanged.
+5. Check both staff role reads, rejection of mismatched offices and unchanged CRM sync. To revert, restore Portal and its configuration first, then remove the transport overrides and restart the previous bridge pair. Keep the original credentials and database connections.
+
 ## Configuration
 
 Run the Node server with the already provisioned IAM, CRM, PMS, and EMS services. The portal uses its configured IAM catalog to decide which applications each account and company package can open.
