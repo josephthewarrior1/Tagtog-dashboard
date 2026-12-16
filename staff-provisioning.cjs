@@ -4,14 +4,16 @@ const codes = ['PMS', 'CRM', 'EMS'];
 const validId = id => Number.isSafeInteger(id) && id > 0;
 const transient = error => [502, 503, 504].includes(error?.status);
 const validInitialRole = (application, role) => codes.includes(application) &&
-  (role === 'USER' || role === 'ADMIN' || (application === 'CRM' && role === 'MANAGER'));
+  (role === 'USER' || (application === 'EMS'
+    ? ['WORKSPACE_READER', 'OFFICE_EVENT_READER', 'OFFICE_EVENT_EDITOR'].includes(role)
+    : ['ADMIN', 'MANAGER'].includes(role)));
 const crmRoleMatches = (roles, requested) => ['ADMIN', 'MANAGER', 'USER'].find(role => roles.includes(role)) === requested;
 
 function createStaffProvisioning({catalog, iam, ensureReady, provision, makeError, supportsInitialRole = () => false,
   available = instance => !instance.launchOnly,
   readEntitlement = (session, companyId, userId) => iam(session, '/api/users/' + userId + '/staff-entitlements?companyId=' + companyId),
 }) {
-  async function run(session, companyId, userId, confirmation = {}, onlyApplication, selections = {}) {
+  async function run(session, companyId, userId, confirmation = {}, onlyApplication, selections = {}, verifiedEmsRole = false) {
     const keys = Object.keys(confirmation);
     const confirming = keys.length > 0;
     if (!validId(companyId) || !validId(userId) || (onlyApplication !== undefined &&
@@ -19,7 +21,8 @@ function createStaffProvisioning({catalog, iam, ensureReady, provision, makeErro
         !codes.includes(confirmation.application) || !validId(confirmation.existingUserId))) ||
         !selections || typeof selections !== 'object' || Array.isArray(selections) ||
         (confirming && Object.keys(selections).length > 0) ||
-        Object.entries(selections).some(([code, role]) => !validInitialRole(code, role) ||
+        Object.entries(selections).some(([code, role]) => (!validInitialRole(code, role) &&
+          !(verifiedEmsRole && onlyApplication === 'EMS' && code === 'EMS')) ||
           (onlyApplication !== undefined && code !== onlyApplication))) {
       throw makeError(400, 'Pilih akun aplikasi yang valid.');
     }
@@ -33,7 +36,7 @@ function createStaffProvisioning({catalog, iam, ensureReady, provision, makeErro
       throw makeError(403, 'Aplikasi ini tidak tersedia untuk akun tersebut.');
     }
     if (Object.keys(selections).some(code => !entitlement.applications.includes(code))) {
-      throw makeError(403, 'Peran awal hanya bisa disiapkan untuk aplikasi yang diizinkan.');
+      throw makeError(403, 'Pilih peran untuk aplikasi yang diizinkan.');
     }
     const selected = confirming ? [confirmation.application] : entitlement.applications.filter(code =>
       onlyApplication ? code === onlyApplication : !Object.keys(selections).length || Object.hasOwn(selections,code));
@@ -43,9 +46,9 @@ function createStaffProvisioning({catalog, iam, ensureReady, provision, makeErro
       if (!instance || !available(instance)) return {application, state:'unavailable'};
       const initialRole = selections[application];
       const initialRoleSupported = supportsInitialRole(session, instance, initialRole);
-      if ((initialRole === 'ADMIN' || initialRole === 'MANAGER') && !initialRoleSupported) return {application, state:'role_pending'};
+      if (initialRole && initialRole !== 'USER' && !initialRoleSupported) return {application, state:'role_pending'};
       const body = confirming ? {existingUserId:confirmation.existingUserId}
-        : initialRole && initialRoleSupported ? {initialRole} : {};
+        : initialRole && initialRoleSupported && !(application === 'EMS' && initialRole === 'USER') ? {initialRole} : {};
       try {
         await ensureReady(companyId, app, true);
         let result;
@@ -69,10 +72,12 @@ function createStaffProvisioning({catalog, iam, ensureReady, provision, makeErro
         const active = result.active && result.approved !== false;
         const roleApplied = application === 'CRM' && initialRole && (initialRoleSupported || roles.length)
           ? crmRoleMatches(roles, initialRole)
-          : initialRole !== 'ADMIN' || (application === 'EMS' ? roles.includes('SUPER_ADMIN') : roles.includes('ADMIN'));
+          : !initialRole || (initialRole === 'USER' && !roles.length) ||
+            roles.includes(application === 'EMS' && initialRole === 'USER' ? 'WORKSPACE_READER' : initialRole);
         const state = !active ? 'inactive' : roleApplied ? 'ready' : 'role_pending';
         return {application, state, nativeId, ...(roles.length && {roles})};
       } catch (error) {
+        if (application === 'PMS' && error.code === 'PMS_EXISTING_PROFILE_NEEDS_LINK') return {application, state:'link_required'};
         return {application, state: [403,409].includes(error.status) ? 'conflict' : 'pending'};
       }
     }));

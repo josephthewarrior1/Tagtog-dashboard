@@ -82,8 +82,8 @@
       <div class="package-detail"><div class="package-apps" aria-label="Aplikasi dalam paket">${['CRM', 'PMS', 'EMS'].map(code => `<span class="package-app ${value?.applications?.includes(code) ? 'included' : ''}">${code}<small>${value?.applications?.includes(code) ? 'Termasuk paket' : 'Di luar paket'}</small></span>`).join('')}</div>${value ? `<p class="package-validity"><span>Mulai ${escapeHtml(packageDate(value.startsAt))}</span><strong>Sampai ${escapeHtml(packageDate(value.endsAt))}</strong></p>` : ''}</div><p class="package-note">${escapeHtml(message)}</p>`;
   }
 
-  function emptyWorkspaceCopy(query) {
-    if (query) return ['Tidak ada aplikasi yang cocok', 'Coba kata kunci lain atau kosongkan pencarian.'];
+  function emptyWorkspaceCopy(filtered) {
+    if (filtered) return ['Tidak ada aplikasi yang cocok', 'Coba kata kunci lain atau kosongkan pencarian.'];
     if (portalSession?.isAdmin) return ['Administrasi platform', 'Buka Kantor & Pengguna untuk mengatur kantor, akun, dan paket.'];
     if (portalSession?.isTagtogAdmin) return ['Kantor yang ditangani', 'Buka paket atau daftar anggota sesuai izin akunmu.'];
     const company = portalSession?.user?.company;
@@ -93,7 +93,7 @@
     if (!value) return ['Belum ada paket', 'Minta administrator mengatur pilihan aplikasi dan masa aktif paket kantor ini.'];
     if (!value.active) return [packageLabel(value), value.effectiveStatus === 'SCHEDULED' ? 'Paket mulai ' + packageDate(value.startsAt) + '.' : value.effectiveStatus === 'EXPIRED' ? 'Hubungi administrator untuk memperpanjang paket kantor ini.' : 'Hubungi administrator untuk mengaktifkan kembali paket.'];
     if (!value.applications?.length) return ['Paket belum memuat aplikasi', 'Minta administrator memilih CRM, PMS, atau EMS untuk paket kantor ini.'];
-    return ['Akses aplikasi belum tersedia', 'Minta administrator menyiapkan aplikasi dan memberikan hak akses untuk akunmu.'];
+    return ['Belum ada aplikasi yang bisa dibuka', 'Paket kantor aktif. Minta Admin Kantor memeriksa akses akunmu di menu Pengguna Kantor.'];
   }
 
   // Only HTTP(S) destinations are allowed. Empty or invalid values remain previews.
@@ -137,9 +137,13 @@
     return id === 'ems' || id === 'ems-scanner' ? '' : ' target="_blank" rel="noopener noreferrer"';
   }
 
-  function matchingApplications() {
+  function accessibleApplications() {
+    return applications.filter(application => portalSession?.apps?.some(app => app.id === application.id));
+  }
+
+  function matchingApplications(available = accessibleApplications()) {
     const query = search.value.trim().toLocaleLowerCase();
-    return applications.filter(application => portalSession?.apps?.some(app => app.id === application.id)).filter(application => [
+    return available.filter(application => [
       application.name, application.fullName, application.description, ...application.features
     ].join(" ").toLocaleLowerCase().includes(query));
   }
@@ -150,14 +154,21 @@
   }
 
   function renderApplications(showResults = false) {
-    const matches = matchingApplications();
+    const available = accessibleApplications();
+    const matches = matchingApplications(available);
     const query = search.value.trim();
     $("#app-grid").innerHTML = matches.map(cardMarkup).join("");
     $("#empty-state").hidden = matches.length > 0;
-    if (!matches.length) { const [title, copy] = emptyWorkspaceCopy(query); $('#empty-state h3').textContent = title; $('#empty-state p').textContent = copy; }
+    if (!matches.length) {
+      const filtered = Boolean(query && available.length);
+      const [title, copy] = emptyWorkspaceCopy(filtered);
+      $('#empty-state h3').textContent = title;
+      $('#empty-state p').textContent = copy;
+      $('#empty-state [data-action="clear-search"]').hidden = !filtered;
+    }
     $("#result-count").textContent = `${matches.length} application${matches.length === 1 ? "" : "s"}`;
 
-    if (!showResults || !query) {
+    if (!showResults || !query || !available.length) {
       hideSearchResults();
       return;
     }
@@ -169,7 +180,7 @@
             <span><strong>${application.name}</strong><small>${application.fullName}</small></span>
             ${icon("arrow")}
           </button>`).join("")}`
-      : '<p class="search-empty">No applications found. Try EMS, PMS, or CRM.</p>';
+      : '<p class="search-empty">Tidak ada aplikasi yang cocok. Coba kata kunci lain.</p>';
     results.hidden = false;
     search.setAttribute("aria-expanded", "true");
   }

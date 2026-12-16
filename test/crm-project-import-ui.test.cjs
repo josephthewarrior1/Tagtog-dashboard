@@ -1,131 +1,107 @@
 'use strict';
-const { test } = require('node:test');
+const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
+const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+const html = read('crm-project-import.html');
+const script = read('crm-project-import.js');
+const origin = 'https://crm.example.test', prefix = 'tagtog.crm-project-import.';
+const project = id => ({id, name:'Proyek ' + id, addOn:'Tele'});
+const list = (...ids) => ({batchToken:'one-run', csrfToken:'csrf', companyId:7, projects:ids.map(project), invalidCount:0});
+const ok = (id, action) => ({action, projectId:id, eventId:id+80, companyId:7, destination:'AUTO'});
+const error = status => Response.json({error:{message:'server'}}, {status});
 
-const read = name => readFileSync(path.join(__dirname, '..', name), 'utf8');
-const html = read('crm-project-import.html'), script = read('crm-project-import.js');
-const projects = [
-  { id: 4, name: 'Pertemuan', addOn: 'Telemarketing', dateStart: null, dateEnd: null },
-  { id: 8, name: 'Pertemuan', addOn: 'WhatsApp', dateStart: '2026-12-22', dateEnd: '2026-12-23' },
-];
-const response = (data, status = 200) => ({ ok: status === 200, status, json: async () => data });
-const list = (items = projects) => response({ companyId: 7, projects: items, csrfToken: 'csrf-fixture' });
-const preview = (extra = {}) => response({ companyId: 7, project: { ...projects[1], name: 'Nama terbaru di PMS', addOn: 'WhatsApp + Telemarketing' },
-  destination: 'PARTICIPANT', action: 'CREATE', eventId: null, previewToken: 'token-1',
-  expiresAt: new Date(Date.now() + 60000).toISOString(), ...extra });
-const imported = (action = 'CREATE') => response({ companyId: 7, projectId: 8, destination: 'PARTICIPANT', action, eventId: 12 });
-
-async function picker(replies) {
-  const elements = new Map(), calls = [], messages = [];
-  for (const match of html.matchAll(/<[^>]+\bid="([\w-]+)"[^>]*>/g)) {
-    elements.set(match[1], { hidden: /\bhidden\b/.test(match[0]), disabled: /\bdisabled\b/.test(match[0]),
-      textContent: '', value: '', dataset: {}, options: [], focus() {}, add(item) { this.options.push(item); },
-      replaceChildren(...items) { this.options = items; this.value = ''; } });
-  }
-  const el = id => { assert.ok(elements.has(id), 'missing HTML control ' + id); return elements.get(id); };
-  const window = { parent: { postMessage(message, target) { messages.push({ ...message, target }); } } };
+function open(replies, standalone = false) {
+  const calls = [], messages = [], elements = new Map();
+  const element = () => ({children:[],textContent:'',dataset:{},append(...items){this.children.push(...items);}});
+  for (const match of html.matchAll(/<[^>]+\bid="([\w-]+)"[^>]*>/g))
+    elements.set(match[1], {...element(), hidden:/\bhidden\b/.test(match[0])});
+  const el = id => {assert.ok(elements.has(id));return elements.get(id);};
+  let listener, done;
+  const complete = new Promise(resolve => {done=resolve;});
+  const window = {addEventListener(name, fn){assert.equal(name,'message');listener=fn;}};
+  window.parent = standalone ? window : {postMessage(message,target){
+    messages.push({...message,target});
+    if (message.type===prefix+'batch-completed') done();
+  }};
   vm.runInNewContext(script, {
-    location: { search: '?crmClientId=crm-local' }, URLSearchParams, AbortSignal, window,
-    document: { getElementById: el, querySelector: () => ({ content: 'https://crm.example.test' }) },
-    Option: class { constructor(text, value) { Object.assign(this, { text, value }); } },
-    setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout,
-    fetch: async (route, init) => {
-      calls.push({ route, method: init.method || 'GET', body: init.body && JSON.parse(init.body), csrf: init.headers['X-CSRF-Token'] });
-      assert.ok(replies.length, 'unexpected request ' + route);
-      return replies.shift()();
-    },
+    location:{search:'?crmClientId=crm-local'}, URLSearchParams, AbortSignal, window,
+    document:{getElementById:el, createElement:element, querySelector:()=>({content:origin})},
+    async fetch(route,init){
+      calls.push({route,method:init.method||'GET',body:init.body&&JSON.parse(init.body),csrf:init.headers['X-CSRF-Token']});
+      const reply = replies.shift();
+      if (reply instanceof Error) throw reply;
+      return reply instanceof Response ? reply : Response.json(reply);
+    }
   });
-  await new Promise(resolve => setImmediate(resolve));
-  function select(id) {
-    el('project').value = String(id);
-    el('project-form').onchange();
-    el('database').value = 'PARTICIPANT';
-    el('project-form').onchange();
-  }
-  return { el, select, calls, messages, review: () => el('project-form').onsubmit({ preventDefault() {} }), apply: () => el('apply').onclick() };
+  const send = (type, override={})=>listener?.({origin,source:window.parent,data:{type:prefix+type},...override});
+  return {el,calls,messages,send,async run(){send('start');await complete;}};
 }
 
-test('choosing one of two same-name projects previews authoritative dates, then confirms only that project', async () => {
-  let finish;
-  const ui = await picker([list, preview, () => new Promise(resolve => { finish = resolve; })]);
-  assert.deepEqual(ui.el('project').options.map(option => option.text), ['Pilih proyek', 'Pertemuan · Telemarketing · #4', 'Pertemuan · WhatsApp · #8']);
-  assert.equal(ui.el('preview').disabled, true);
-  ui.select(8);
-  assert.equal(ui.calls.length, 1);
-  await ui.review();
-  assert.equal(ui.el('review').hidden, false);
-  assert.equal(ui.el('project-name').textContent, 'Nama terbaru di PMS');
-  assert.equal(ui.el('project-addon').textContent, 'WhatsApp + Telemarketing');
-  assert.equal(ui.el('date-start').textContent, '22 Desember 2026');
-  assert.equal(ui.el('date-end').textContent, '23 Desember 2026');
-  assert.equal(ui.el('database-name').textContent, 'Database Peserta');
-  assert.deepEqual(ui.calls[1], { route: '/api/project-import/preview', method: 'POST', csrf: 'csrf-fixture',
-    body: { crmClientId: 'crm-local', projectId: 8, destination: 'PARTICIPANT' } });
-  const pending = ui.apply();
-  await ui.apply();
-  assert.deepEqual(ui.calls[2], { route: '/api/project-import/apply', method: 'POST', csrf: 'csrf-fixture', body: { previewToken: 'token-1' } });
-  assert.equal(ui.calls.length, 3);
-  finish(imported());
-  await pending;
-  assert.equal(ui.el('apply').disabled, true);
-  assert.deepEqual(ui.messages.filter(m => m.type.endsWith('.completed')), [
-    { type: 'tagtog.crm-project-import.completed', crmEventId: 12, target: 'https://crm.example.test' },
-  ]);
+test('GET never starts a sync, and only a verified CRM parent can start once per click',async()=>{
+  assert.doesNotMatch(html, /<select|Pilih proyek|Konfirmasi impor/);
+  const direct = open([],true);
+  direct.send('start');
+  assert.equal(direct.calls.length,0);
+  const ui=open([list(1,2,3),ok(1,'CREATE'),ok(2,'UPDATE'),ok(3,'EXISTING')]);
+  ui.send('start',{origin:'https://other.example.test'});
+  ui.send('start',{source:{}});
+  ui.send('hello');
+  assert.equal(ui.calls.length,0);
+  assert.equal(ui.messages.filter(m=>m.type===prefix+'ready').length,2);
+  ui.send('start');
+  await ui.run();
+  ui.send('start');
+  assert.equal(ui.calls.length,4);
+  assert.equal(ui.calls[0].route,'/api/project-import/projects?crmClientId=crm-local');
+  for(const projectId of [1,2,3]) assert.deepEqual(ui.calls[projectId],
+    {route:'/api/project-import/sync',method:'POST',body:{batchToken:'one-run',projectId},csrf:'csrf'});
+  for(const id of ['created','updated','existing']) assert.equal(ui.el(id).textContent,'1');
+  assert.equal(ui.el('review').hidden,true);
+  assert.equal(ui.el('next').hidden,false);
+  assert.ok(ui.messages.every(m=>m.target===origin));
+  assert.equal(ui.messages.filter(m=>m.type===prefix+'batch-completed').length,1);
+  assert.equal(ui.messages.at(-2).busy,false);
 });
 
-test('changing the selection discards its preview, and a changed or malformed target cannot be confirmed', async () => {
-  const ui = await picker([list, preview, preview]);
-  ui.select(8);
-  await ui.review();
-  ui.select(4);
-  assert.equal(ui.el('review').hidden, true);
-  await ui.apply();
-  assert.equal(ui.calls.length, 2);
-  await ui.review(); // simulated upstream still returns project 8
-  assert.equal(ui.el('apply').disabled, true);
-  assert.match(ui.el('notice').textContent, /diverifikasi/);
-  assert.equal(ui.messages.length, 0);
+test('all 47 rows are reviewed even when three are ambiguous and many map to the same event', async()=>{
+  const rows = Array.from({length:47},(_,i)=>i+1);
+  const ui = open([list(...rows),...rows.map(id=>[3,14,42].includes(id)?error(409):{...ok(id,'EXISTING'),eventId:81})]);
+  await ui.run();
+  assert.equal(ui.calls.length,48);
+  assert.equal(ui.el('existing').textContent,'44');
+  assert.equal(ui.el('issues').textContent,'3');
+  assert.equal(ui.el('errors').children.length,3);
+  assert.equal(ui.el('review').open,true);
+  assert.match(ui.el('notice').textContent,/47 proyek.*1 event berbeda/);
 });
 
-test('missing access and empty projects offer a reload and never permit confirmation', async () => {
-  const ui = await picker([() => response({}, 403), () => list([])]);
-  assert.match(ui.el('notice').textContent, /izin impor di CRM dan paket PMS/);
-  assert.equal(ui.el('reload').hidden, false);
-  await ui.el('reload').onclick();
-  assert.match(ui.el('notice').textContent, /Pilih dan simpan add-on pada proyek di PMS/);
-  assert.match(ui.el('notice').textContent, /Admin PMS memeriksa akses/);
-  assert.equal(ui.el('project').disabled, true);
-  assert.equal(ui.el('preview').disabled, true);
-  await ui.apply();
-  assert.equal(ui.calls.length, 2);
+test('isolated errors are visible, loss of authorization or uncertain response halts remaining requests',async()=>{
+  for (const failure of [error(401),error(403),error(410),error(429),error(502),new Error('offline'),
+    {...ok(3,'UPDATE'),companyId:2},ok(45,'UPDATE')]) {
+    const ui = open([list(1,2,3,4),ok(1,'CREATE'),error(422),failure,ok(4,'CREATE')]);
+    await ui.run();
+    assert.equal(ui.calls.length,4);
+    assert.equal(ui.el('created').textContent,'1');
+    assert.equal(ui.el('issues').textContent,'1');
+    assert.equal(ui.el('notice').dataset.kind,'error');
+    assert.match(ui.el('notice').textContent,/2 dari 4/);
+    assert.equal(ui.messages.at(-1).type,prefix+'batch-completed');
+  }
 });
 
-test('an uncertain result requires a fresh preview and can open an already-imported event', async () => {
-  const ui = await picker([list, preview, () => { throw new Error('Terputus.'); },
-    () => preview({ action: 'EXISTING', eventId: 12, previewToken: 'token-2' }), () => imported('EXISTING')]);
-  ui.select(8);
-  await ui.review();
-  await ui.apply();
-  await ui.apply();
-  assert.equal(ui.calls.length, 3);
-  assert.equal(ui.messages.some(m => m.type.endsWith('.completed')), false);
-  assert.match(ui.el('notice').textContent, /Tinjau kembali proyek/);
-  await ui.review();
-  assert.equal(ui.el('apply').textContent, 'Buka event CRM');
-  await ui.apply();
-  assert.equal(ui.calls[4].body.previewToken, 'token-2');
-  assert.equal(ui.messages.filter(m => m.type.endsWith('.completed')).length, 1);
-});
-
-test('a PMS preview with an unassigned project add-on cannot be confirmed', async () => {
-  const ui = await picker([list, () => preview({ project: { ...projects[1], addOn: ' - ' } })]);
-  ui.select(8);
-  await ui.review();
-  assert.equal(ui.el('apply').disabled, true);
-  assert.equal(ui.el('review').hidden, true);
-  await ui.apply();
-  assert.equal(ui.calls.length, 2);
+test('empty, ineligible and duplicate lists never submit a project',async()=>{
+  for(const response of [list(),list(1,1),{...list(1),projects:[{...project(1),addOn:' - '}]},error(403)]) {
+    const ui=open([response]);
+    await ui.run();
+    assert.equal(ui.calls.length,1);
+    assert.equal(ui.messages.at(-1).type,prefix+'batch-completed');
+    assert.equal(ui.el('progress').hidden,true);
+  }
+  const incomplete=open([{...list(),invalidCount:2}]);
+  await incomplete.run();
+  assert.equal(incomplete.el('issues').textContent,'2');
+  assert.equal(incomplete.el('next').hidden,true);
 });

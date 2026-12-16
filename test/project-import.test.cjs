@@ -14,13 +14,15 @@ const config = { companyId: 1, crmEnabled: true, projectImport: { companies: [{ 
 const list = '/api/project-import/projects?crmClientId=crm-local';
 const selected = { projectId: 8, crmClientId: 'crm-local', destination: 'COMPANY' };
 
-async function stack(t, {officeAdmin = false} = {}) {
+async function stack(t, {officeAdmin = false, batch = false} = {}) {
   const officeSecret = 'native-pms-office-signed-read'.repeat(2);
   const state = { companyId: 1, grants: officeAdmin ? ['crm'] : ['pms','crm'], nativeCalls: [], applied: [],
     canImport: true, canRead: true, isAdmin: officeAdmin,
     policy: {active:true,effectiveStatus:'ACTIVE',applications:['CRM','PMS']}, signedReads: [] };
   const project = { companyId: 1, datasetId: apps.pms.datasetId, id: 8, name: 'Konferensi', dateStart: null, dateEnd: '2026-12-11', addOn: 'Tele' };
   const otherProject = { ...project, id: 9 };
+  if (batch) otherProject.name='Peluncuran';
+  state.otherProject=otherProject;
   const ok = data => Response.json(data);
   const fetchNative = async (url, init) => {
     const { origin: host, pathname } = new URL(url);
@@ -47,9 +49,9 @@ async function stack(t, {officeAdmin = false} = {}) {
       assert.equal(init.headers['X-Tagtog-Connector-Signature'], crypto.createHmac('sha256',officeSecret)
         .update([stamp,'POST',pathname,digest].join('\n')).digest('hex'));
       assert.deepEqual(input, {companyId:1,datasetId:apps.pms.datasetId,crmDatasetId:apps.crm.datasetId,actorId:12,
-        ...(input.projectId !== undefined && {projectId:project.id})});
+        ...(input.projectId !== undefined && {projectId:batch && input.projectId === 9 ? 9 : project.id})});
       state.signedReads.push(input.projectId ?? 'list');
-      return ok(input.projectId ? project : [project,otherProject,{...project,id:19,addOn:'-'}]);
+      return ok(input.projectId ? (input.projectId===9 ? otherProject : project) : [project,otherProject,{...project,id:19,addOn:'-'}]);
     }
     if (pathname.endsWith('/exchange')) {
       const challenge = crypto.createHash('sha256').update(input.codeVerifier).digest('base64url');
@@ -71,6 +73,18 @@ async function stack(t, {officeAdmin = false} = {}) {
     if (!state.canImport) return Response.json({}, {status:403});
     const owned = {companyId:1,datasetId:apps.crm.datasetId};
     if (pathname === prefix + '/access') return ok({...owned,canImport:true,isAdmin:state.isAdmin});
+    if (batch) {
+      const p = input.sourceProjectId===8 ? project : otherProject;
+      const apply = pathname===prefix+'/apply';
+      assert.deepEqual(input, {sourceDatasetId:apps.pms.datasetId,sourceProjectId:p.id,
+        name:p.name,dateStart:p.dateStart,dateEnd:p.dateEnd,addOn:p.addOn,destination:'AUTO',
+        ...(apply && {expectedState:'c'.repeat(64)})});
+      const existing = state.applied.includes(p.id);
+      if (apply && !existing) state.applied.push(p.id);
+      if (!apply) state.afterReview?.(p);
+      return ok({...owned, sourceProjectId:p.id, destination:'AUTO', action:existing?'EXISTING':'CREATE',
+        eventId:apply||existing?p.id+80:null,expectedState:'c'.repeat(64)});
+    }
     const fields = {sourceDatasetId:apps.pms.datasetId,sourceProjectId:project.id,
       name:project.name,dateStart:project.dateStart,dateEnd:project.dateEnd,addOn:project.addOn,destination:selected.destination};
     const reviewed = { ...owned, sourceProjectId:project.id, destination:selected.destination };
@@ -85,7 +99,9 @@ async function stack(t, {officeAdmin = false} = {}) {
   };
   const settings=structuredClone(config);
   if (officeAdmin) settings.projectImport.companies[0].apps.pms.connectorSecret=officeSecret;
-  const server = createPortalServer({...settings,fetch:fetchNative});
+  state.starts=[];
+  const server = createPortalServer({...settings,fetch:fetchNative,
+    ensureInstance:async (company,app,apiOnly)=>{state.starts.push([company,app,apiOnly]);}});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>server.close(resolve)));
   const request = (path, options={}) => new Promise((resolve,reject)=>{
@@ -184,6 +200,60 @@ test('session, office, destination, source changes and revoked native or package
   assert.deepEqual(state.applied,[]);
 });
 
+test('one click uses a single PMS list, rechecks every write, and replay creates no duplicate',async t=>{
+  const {state,get,post}=await stack(t,{officeAdmin:true,batch:true});
+  const {projects,batchToken,invalidCount}=await (await get()).json();
+  assert.deepEqual(projects.map(item=>item.id),[8,9]);
+  assert.equal(invalidCount,0);
+  assert.equal((await post('sync',{batchToken,projectId:19})).status,409);
+  assert.equal((await post('sync',{batchToken,projectId:8,name:'client override'})).status,400);
+  assert.equal((await post('sync',{batchToken,projectId:8},{'X-CSRF-Token':'invalid'})).status,403);
+  assert.equal((await post('sync',{batchToken,projectId:8},{Origin:'https://other.example'})).status,403);
+  for (const projectId of [8,9]) {
+    const result = await post('sync',{batchToken,projectId});
+    assert.equal(result.status,200,await result.clone().text());
+    assert.deepEqual(await result.json(),{companyId:1,projectId,eventId:projectId+80,action:'CREATE',destination:'AUTO'});
+    assert.equal((await post('sync',{batchToken,projectId})).status,409);
+  }
+  assert.deepEqual(state.signedReads,['list','list',8,9]);
+  const next = await (await get()).json();
+  for(const projectId of [8,9]){
+    assert.equal((await post('sync',{batchToken,projectId})).status,410);
+    assert.equal((await (await post('sync',{batchToken:next.batchToken,projectId})).json()).action,'EXISTING');
+  }
+  assert.deepEqual(state.applied,[8,9]);
+  assert.equal(state.nativeCalls.filter(path=>path.endsWith('/apply')).length,2);
+});
+
+test('a duplicate source name and dates never bind a random copy, but an existing match stays readable',async t=>{
+  const {state,get,post}=await stack(t,{officeAdmin:true,batch:true});
+  state.otherProject.name='  KONFERENSI ';
+  const {batchToken}=await (await get()).json();
+  assert.equal((await post('sync',{batchToken,projectId:8})).status,409);
+  assert.deepEqual(state.applied,[]);
+  state.applied.push(9);
+  assert.equal((await (await post('sync',{batchToken,projectId:9})).json()).action,'EXISTING');
+  assert.ok(!state.nativeCalls.some(path=>path.endsWith('/apply')));
+});
+
+test('automatic sync refuses a stale session, changed tenant, revoked access, or changed project before writing',async t=>{
+  for (const [change,status] of [
+    [(s,p)=>{p.addOn='-';},409],[(s,p)=>{p.name='Updated';},409],
+    [s=>{s.companyId=2;},403],[s=>{s.canImport=false;},403],
+    [s=>{s.isAdmin=false;},403],[s=>{s.policy.applications=['CRM'];},403]
+  ]) {
+    const {state,get,post,signIn}=await stack(t,{officeAdmin:true,batch:true});
+    const {batchToken}=await (await get()).json();
+    const other=await signIn();
+    const {csrfToken}=await (await get(list,other)).json();
+    assert.equal((await post('sync',{batchToken,projectId:8},{Cookie:other,'X-CSRF-Token':csrfToken})).status,410);
+    state.afterReview=p=>change(state,p);
+    assert.equal((await post('sync',{batchToken,projectId:8})).status,status);
+    assert.deepEqual(state.applied,[]);
+    assert.ok(!state.nativeCalls.some(path=>path.endsWith('/apply')));
+  }
+});
+
 test('configuration pins each product to its registered private backend and dataset',()=>{
   for (const patch of [{apiUrl:'https://pms.example.test'},{clientId:'other'},{apiUrl:apps.crm.apiUrl},{datasetId:apps.crm.datasetId}]) {
     const broken=structuredClone(config);
@@ -194,8 +264,11 @@ test('configuration pins each product to its registered private backend and data
 
 test('a CRM admin imports same-office add-on projects with only a personal CRM grant',async t=>{
   const {state,get,preview,post}=await stack(t,{officeAdmin:true});
+  // stack() already requested one batch to obtain the CSRF token.
+  state.starts.length=0;
   const response=await get();
   assert.equal(response.status,200);
+  assert.deepEqual(state.starts.filter(([,code])=>code==='pms'),[[1,'pms',true]]);
   assert.deepEqual((await response.json()).projects.map(row=>row.id),[8,9]);
   const plan=await preview();
   assert.equal((await (await post('apply',{previewToken:plan.previewToken})).json()).action,'CREATE');

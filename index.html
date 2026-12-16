@@ -6,13 +6,13 @@
   <meta name="theme-color" content="#f7f9fd">
   <meta name="description" content="TAGTOG. Your applications, your work, together.">
   <title>TAGTOG — Your workspace</title>
-  <link rel="icon" href="/assets/tagtog-symbol.svg" type="image/svg+xml">
+  <link rel="icon" href="/assets/tagtog-symbol.svg?v=tg2" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
   <script defer src="/sync-alerts-ui.js"></script>
   <script defer src="/profile-password.js"></script>
   <script defer src="/account-menu.js?v=tagtog-admin-1"></script>
   <script defer src="/portal-shell.js?v=embedded-settings-2"></script>
-  <script defer src="/app.js?v=embedded-settings-3"></script>
+  <script defer src="/app.js?v=office-access-4"></script>
   <link rel="preload" href="/assets/inter-variable.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/dm-sans-latin-700.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/theme.css">
@@ -39,7 +39,7 @@
   </defs></svg>
 
   <aside class="sidebar" id="sidebar" aria-label="Main navigation" tabindex="-1">
-    <div class="sidebar-mobile-title"><img class="sidebar-wordmark" src="/assets/tagtog-logo.svg" width="148" height="32" alt="TAGTOG"><button class="icon-button" type="button" data-action="close-menu" aria-label="Close navigation"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
+    <div class="sidebar-mobile-title"><img class="sidebar-wordmark" src="/assets/tagtog-logo.svg" width="148" height="60" alt="TAGTOG"><button class="icon-button" type="button" data-action="close-menu" aria-label="Close navigation"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
     <nav class="main-nav" aria-label="Workspaces">
       <a class="nav-item active" href="/" data-nav="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#home"/></svg><span>Home</span></a>
       <a class="nav-item" href="/#applications" data-nav="applications"><svg class="icon" aria-hidden="true"><use href="/assets/workspace-nav-icons.svg#applications"/></svg><span>Applications</span></a>
@@ -71,7 +71,7 @@
 
   <div class="workspace">
     <header class="topbar">
-      <a class="brand brand-official" href="/" aria-label="TAGTOG home"><img class="brand-wordmark" src="/assets/tagtog-logo.svg" width="184" height="40" alt="TAGTOG — Technology, Operations, Growth"><img class="brand-symbol" src="/assets/tagtog-symbol.svg" width="32" height="25" alt="" aria-hidden="true"></a>
+      <a class="brand brand-official" href="/" aria-label="TAGTOG home"><img class="brand-wordmark" src="/assets/tagtog-logo.svg" width="148" height="60" alt="TAGTOG — Technology, Operations, Growth"><img class="brand-symbol" src="/assets/tagtog-symbol.svg" width="39" height="26" alt="" aria-hidden="true"></a>
       <button class="icon-button mobile-menu" type="button" data-action="menu" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg></button>
       <div class="topbar-tools">
         <div class="search-wrap"><div class="search-field"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><label class="sr-only" for="app-search">Search applications</label><input id="app-search" type="search" placeholder="Search your applications" autocomplete="off" spellcheck="false" aria-controls="search-results" aria-expanded="false"><kbd id="search-shortcut" aria-hidden="true">Ctrl K</kbd></div><div class="search-results" id="search-results" hidden></div></div>
@@ -99,7 +99,7 @@
       <section class="applications" id="applications" aria-labelledby="applications-title">
         <div class="section-heading"><h2 id="applications-title">Your applications</h2><a class="manage-access" id="manage-access-link" href="/admin" hidden>Manage access <svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></a><button class="workspace-details" id="workspace-details" type="button" data-action="profile">Workspace details <svg class="icon" aria-hidden="true"><use href="#icon-external"/></svg></button><p id="result-count" class="sr-only" aria-live="polite">Loading applications…</p></div>
         <p id="workspace-error" class="noscript-note" role="alert" hidden></p><div class="app-grid" id="app-grid"></div>
-        <div class="empty-state" id="empty-state" hidden><span class="empty-icon"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg></span><h3>No applications found</h3><p>Try EMS, PMS, CRM, or a different keyword.</p><button class="secondary-button" type="button" data-action="clear-search">Show all applications</button></div>
+        <div class="empty-state" id="empty-state" hidden><span class="empty-icon"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg></span><h3>No applications found</h3><p>Try EMS, PMS, CRM, or a different keyword.</p><button class="secondary-button" type="button" data-action="clear-search" hidden>Hapus pencarian</button></div>
       </section>
 
       <section id="company-package" class="company-package" aria-labelledby="package-title" hidden></section>

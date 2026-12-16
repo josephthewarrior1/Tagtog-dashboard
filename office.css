@@ -3,6 +3,14 @@
 .office-account-actions { display: grid; justify-items: end; gap: 7px; text-align: right; }
 .office-account-actions p { margin: 0; max-width: 32ch; color: var(--muted); font-size: 13px; line-height: 1.4; }
 .office-ems-role-link { margin-bottom: 15px; text-decoration: none; }
+.office-member-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.office-member-actions .office-ems-role-link { margin: 0; }
+.office-page .staff-policy .text-button { padding: 5px 10px; }
+.office-page .staff-role-row select { max-width: 100%; }
+.office-page .staff-role-row [hidden] { display: none; }
+.office-page #office-dialog-body:has(.staff-access-grid) { min-width: 0; }
+.office-page .staff-role-list { background: var(--surface); }
+.office-page #office-form[aria-busy="true"] #office-dialog-body { pointer-events: none; }
 .office-context {
   display: flex; justify-content: space-between; align-items: center; gap: 14px;
   padding: 15px 19px; margin-bottom: 18px; border: 1px solid var(--line);
@@ -64,6 +72,8 @@ html:has(#office-dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .office-tools .search-field { grid-column: 1 / -1; }
 }
 @media (max-width: 620px) {
+  #office-dialog:has(.staff-access-grid) { padding: 20px 15px; }
+  .office-member-actions > * { flex: 1 1 auto; }
   .office-heading { align-items: flex-start; flex-wrap: wrap; }
   .office-heading .primary-button { min-width: max-content; }
   .office-account-actions { justify-items: start; text-align: left; }

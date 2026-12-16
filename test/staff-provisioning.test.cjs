@@ -79,9 +79,8 @@ test('CRM PIC uses the MANAGER code and reports the exact existing native role',
       [{application:'CRM',state,nativeId:23,roles}]);
   }
   assert.deepEqual(calls, Array.from({length:4}, () => ({app:'crm',body:{initialRole:'MANAGER'}})));
-  for (const app of ['PMS','EMS']) {
-    await assert.rejects(run({},undefined,{[app]:'MANAGER'}),{status:400});
-  }
+  await assert.rejects(run({},undefined,{EMS:'MANAGER'}),{status:400});
+  await assert.rejects(run({},undefined,{EMS:'SUPER_ADMIN'}),{status:400});
   assert.equal(calls.length,4);
 
   existingRoles = ['USER'];

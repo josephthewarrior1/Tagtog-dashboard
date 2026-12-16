@@ -24,6 +24,8 @@ const {composeSettingsPage,embeddedSettingsEnabled,settingsApplications}=require
 const {nativeProfileBackends,verifiedProfile}=require('./native-app-profiles.cjs');
 const {createPmsStaffOnboarding,needsLink}=require('./pms-staff-onboarding.cjs');
 const {createStaffProvisioning,validInitialRole,crmRoleMatches}=require('./staff-provisioning.cjs');
+const {createStaffRoles}=require('./staff-roles.cjs');
+const {createOfficeStaffRoles}=require('./office-staff-roles.cjs');
 const {readEnrollment,enrollOfficeEmsUser}=require('./office-ems-enrollment.cjs');
 const {activeEms,createPackageEmsSetup}=require('./package-ems-setup.cjs');
 const {createAccountActivation,validateActivationConfig}=require('./account-activation.cjs');
@@ -78,7 +80,7 @@ const tagtogAdminPackageRoute=/^\/api\/tagtog-admin\/companies\/([1-9]\d*)\/(pac
 const tagtogAdminStaffRoute=/^\/api\/tagtog-admin\/companies\/([1-9]\d*)\/staff(?:\/([1-9]\d*)\/(package-access|status|password))?$/;
 const officeStaffPasswordRoute=/^\/api\/office\/staff\/([1-9]\d*)\/password$/;
 const packageAccessRoute=/^\/users\/([1-9]\d*)\/package-access$/;
-const officeStaffRoute=/^\/api\/office\/staff(?:\/([1-9]\d*)\/(status|package-access))?$/;
+const officeStaffRoute=/^\/api\/office\/staff(?:\/([1-9]\d*)\/(status|package-access|roles))?$/;
 const officeEmsRoute=/^\/api\/office\/staff\/([1-9]\d*)\/ems-(settings|checkpoints\/([1-9]\d*))$/;
 const officeEmsManagementPrefix='/api/office/ems-admin';
 const officeEmsMemberProfile=/^\/users\/[1-9]\d{0,18}$/;
@@ -351,6 +353,16 @@ function createPortalServer(options={}) {
   });
   config.legacyIamBaseUrl=routing.legacy;
   config.applicationCatalog=applicationCatalog(config);
+  const localRunner = config.localOfficeRunner;
+  if (localRunner) {
+    if (config.tagtogIamOnly!==true || !applicationOwnedPermissions || !packageAccessPolicy ||
+        config.officeOwnerOnCreate !== true || officeIamOrigin || officeLinkEnabled ||
+        config.sharedOfficeApps?.length || localRunner.portalOrigin!==config.portalOrigin || localRunner.iamBaseUrl!==config.iamBaseUrl ||
+        ![config.portalOrigin,config.iamBaseUrl].every(origin=>/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) ||
+        typeof localRunner.prepare !== 'function') throw new Error('Office setup requires a dedicated local TAGTOG runner');
+    config.applicationCatalog = [...config.applicationCatalog];
+    config.projectImport ??= {companies:[]};
+  }
   const syncPilot=manualSyncPilot(config);
   const assignedSync=assignedEventSync(config);
   const privateSyncApps=syncPilot||assignedSync;
@@ -393,13 +405,24 @@ function createPortalServer(options={}) {
     provision:(session,subject)=>upstream(staffPmsInstance.baseUrl,`/api/tagtog/admin/links/${subject}/provision`,{method:'POST',token:session.accessToken}),
     makeError:(status,message,code)=>new HttpError(status,message,code)
   }):null;
-  const hasWorkspaceApplications=config.applicationCatalog.length>0;
+  const hasWorkspaceApplications=config.applicationCatalog.length>0 || !!localRunner;
   const delegatedEmsStaff=(session,companyId)=>iam(session,'/api/tagtog-admin/companies/'+companyId+'/ems-staff');
   const packageProvisioning = applicationOwnedPermissions && packageAccessPolicy;
-  const staffProvisioning = packageProvisioning || nativeProfiles.size ? createStaffProvisioning({
+  const roleBackends = new Map(nativeProfiles);
+  if (staffPmsInstance && !roleBackends.has(staffPmsInstance) && applicationOwnedPermissions) {
+    roleBackends.set(staffPmsInstance, {baseUrl:staffPmsInstance.baseUrl});
+  }
+  if (packageProvisioning) {
+    for (const app of config.applicationCatalog) {
+      if (!app.launchOnly && !roleBackends.has(app) && ['pms','crm','ems'].includes(app.id)) {
+        roleBackends.set(app, {baseUrl:app.baseUrl});
+      }
+    }
+  }
+  const staffProvisioning = packageProvisioning || roleBackends.size ? createStaffProvisioning({
     catalog:config.applicationCatalog, iam, ensureReady:ensureInstance,
-    available:instance=>nativeProfiles.has(instance) || (packageProvisioning && !instance.launchOnly),
-    supportsInitialRole:(session,instance)=>nativeProfiles.has(instance) && isAdmin(session.user),
+    available:instance=>roleBackends.has(instance),
+    supportsInitialRole:(session,instance)=>roleBackends.has(instance) && isAdmin(session.user),
     readEntitlement:(session,companyId,userId)=>isTagtogAdmin(session.user)
       ? iam(session,'/api/tagtog-admin/companies/'+companyId+'/ems-staff/'+userId)
       : iam(session,'/api/users/'+userId+'/staff-entitlements?companyId='+companyId),
@@ -407,6 +430,13 @@ function createPortalServer(options={}) {
       {method:'POST',token:session.accessToken,body,timeoutMs:15000}),
     makeError:(status,message)=>new HttpError(status,message)
   }) : null;
+  const staffRoles = createStaffRoles({
+    backends: roleBackends, authorize: session => isAdmin(session.user) && !legacySession(session),
+    ensureReady: ensureInstance, request: upstream,
+    provision: (session,companyId,userId,code,role) =>
+      staffProvisioning.run(session,companyId,userId,{},code,{[code]:role},code==='EMS'),
+    makeError: (status,message) => new HttpError(status,message),
+  });
   const packageEmsSetup = packageProvisioning ? createPackageEmsSetup({
     iam,
     readPackage:(session,companyId)=>iam(session,(isTagtogAdmin(session.user)?'/api/tagtog-admin':'/api')+'/companies/'+companyId+'/package'),
@@ -428,6 +458,55 @@ function createPortalServer(options={}) {
   const backgroundStore=createBackgroundStore({directory:config.backgroundSync?.stateDirectory||null,companyIds:serviceAuth.companyIds()});
   const projectImport=createProjectImport({settings:config.projectImport,catalog:config.applicationCatalog,profiles:nativeProfiles,
     fetch:config.fetch,iam,ensureInstance,assertAccess:assertProjectImportAccess});
+  function attachLocalOffice(job,{instance,importSource},apps) {
+    const id=job.company.id;
+    if (instance?.companyId!==id || Object.keys(instance.apps).length!==apps.length ||
+        !apps.every(code=>Object.hasOwn(instance.apps,code.toLowerCase())) ||
+        (importSource && importSource.companyId!==id)) throw new Error('Office scope mismatch');
+    const current=config.companyInstances||[];
+    const companyInstances=[...current.filter(r=>r.companyId!==id),instance];
+    const all=applicationCatalog({...config,companyInstances}).filter(r=>r.companyId===id);
+    const attached=config.applicationCatalog;
+    const previous=attached.filter(r=>r.companyId===id);
+    if (previous.some(r=>!all.some(next=>next.id===r.id && next.clientId===r.clientId &&
+        next.baseUrl===r.baseUrl && next.frontendUrl===r.frontendUrl && next.callbackUri===r.callbackUri))) {
+      throw new Error('Existing office applications cannot be replaced');
+    }
+    // Preserve the actual instance objects. They key the active SSO and role maps.
+    const rows=all.filter(row=>!previous.some(old=>old.id===row.id));
+    if (!rows.length) return;
+    if (!rows.every(row=>[row.frontendUrl,row.baseUrl].every(u=>/^http:\/\/127\.0\.0\.1:\d+$/.test(u)))) {
+      throw new Error('Local office addresses required');
+    }
+    const entries=rows.map(row=>({companyId:id,app:row.id}));
+    const profiles=nativeProfileBackends([...attached,...rows],entries,
+      [config.portalOrigin,config.iamBaseUrl,...Array.from(nativeProfiles.values(),p=>p.baseUrl)]);
+    attached.push(...rows);
+    try {
+      if (importSource && rows.some(r=>r.id==='pms'||r.id==='crm')) projectImport.addOffice(importSource);
+    } catch(error) { attached.splice(-rows.length); throw error; }
+    for (const [app,backend] of profiles) {
+      roleBackends.set(app,backend);
+      nativeProfiles.set(app,backend);
+    }
+    config.companyInstances=companyInstances;
+  }
+  const officeSetup = localRunner ? require('./office-setup.cjs').createOfficeSetup({
+    runner:localRunner,createOffice:createOfficeWithOwner,attach:attachLocalOffice,iam,readRoles:staffRoles.list,
+    provision:(session,companyId,userId,roles)=>staffProvisioning.run(session,companyId,userId,{},undefined,roles),
+    active:session=>sessions.get(session.id)===session && !session.signingOut && session.expiresAt>Date.now() &&
+      session.issuer===routing.modern && isAdmin(session.user),
+    makeError:(status,message)=>new HttpError(status,message),
+  }) : null;
+  function localPackageUpdate(request,session,companyId,body,commit) {
+    if (!officeSetup || request.method!=='PUT') return commit();
+    if (!['127.0.0.1','::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) throw new HttpError(404,'Not found.');
+    if (!officeSetup.managed(companyId) && Array.isArray(body?.applications) &&
+        body.applications.some(code=>!config.applicationCatalog.some(r=>r.companyId===companyId && r.id.toUpperCase()===code))) {
+      throw new HttpError(422,'Kantor ini belum terdaftar untuk penyiapan otomatis. Paket belum diubah.');
+    }
+    return officeSetup.changePackage(session,companyId,body,commit);
+  }
   const dataSync=createDataSync({settings:privateSyncApps?.settings||config.dataSync||null,catalog:privateSyncApps?.catalog||config.applicationCatalog,pilot:syncPilot,crmEventOnly:!!assignedSync,allowedCrmEventIds:assignedSync?.allowedCrmEventIds,selfServiceSetup:assignedSync?.selfServiceSetup,setupCrmEventIds:assignedSync?.setupCrmEventIds,iamOrigin:config.iamBaseUrl,fetch:config.fetch,iam:(session,endpoint,options)=>iam(session,endpoint,options),ensureInstance:(companyId,app)=>ensureInstance(companyId,app,true),assertAccess:assertDataSyncAccess,
     assertSetupAccess:assignedSync?.selfServiceSetup===true ? session=>assertDataSyncAccess(session,true) : undefined,
     isServiceSession:session=>serviceAuth.isServiceSession(session),backgroundManaged:(companyId,projectId)=>serviceAuth.available(companyId)&&backgroundStore.get(companyId,projectId)?.enabled===true});
@@ -491,7 +570,7 @@ function createPortalServer(options={}) {
         :/^\/api\/(?:tagtog-admin\/)?companies\/[1-9]\d*\/package$/.test(endpoint)?'Paket sudah diubah admin lain. Muat ulang paket sebelum menyimpan.'
         :endpoint==='/api/platform-admins'?'Email admin sudah terdaftar. Periksa daftar akun.'
         :/^\/api\/platform-admins\/[1-9]\d*$/.test(endpoint)?'Pengaturan admin sudah berubah. Buka kembali akun sebelum menyimpan.'
-        :/\/package-access$/.test(endpoint)?'Pengaturan akses akun sudah berubah atau masih memakai aturan lama. Buka kembali Info akun.'
+        :/\/package-access$/.test(endpoint)?'Pengaturan akses sudah berubah. Buka kembali pengaturan staf.'
         :((packageAccessPolicy&&endpoint==='/api/users')||endpoint==='/api/office/staff'||/^\/api\/tagtog-admin\/companies\/[1-9]\d*\/staff$/.test(endpoint))&&method==='POST'?'Email akun sudah terdaftar. Cari akun yang ada di daftar pengguna.'
         :endpoint.startsWith('/api/companies')?'Kode company sudah digunakan atau company masih memiliki anggota.': 'This account needs an explicit link to the correct existing application user.';
       const message=response.status===401?'Your sign-in details or session are not valid.':response.status===403?'You do not have permission for this action.':response.status===409?conflict:response.status===400?'Please check the entered details.':'The request could not be completed.';
@@ -654,6 +733,13 @@ function createPortalServer(options={}) {
   }
   const officeStaffEnabled = session => session.issuer===routing.modern && typeof session.user?.officeAdmin==='boolean';
   const canOpenOfficeUsers = session => session.issuer===routing.modern && isOfficeAdmin(session.user);
+  const officeRoles = createOfficeStaffRoles({
+    backends: roleBackends, ensureReady: ensureInstance, request: upstream,
+    authorize: session => packageProvisioning && canOpenOfficeUsers(session) && !session.pmsStaff &&
+      !session.user.platformAdmin && session.user.actorType!=='SERVICE' && !session.user.passwordChangeRequired,
+    readDirectory: (session,companyId) => readOfficeDirectory(session,'/api/office/staff',companyId),
+    makeError: (status,message) => new HttpError(status,message),
+  });
   const canManageCloneEms = (session, app, rights) => Boolean(officeEmsApp && app===officeEmsApp &&
     session.issuer===routing.modern && activeCompany(session.user)===officeEmsApp.companyId &&
     rights?.scope==='WORKSPACE' && rights.canManageEms===true);
@@ -676,14 +762,20 @@ function createPortalServer(options={}) {
     }
     const [systems,permissions,available]=await Promise.all([iam(session,'/api/me/systems'),iam(session,'/api/me/permissions'),allowedApplications(session)]);
     const ems=available.find(app=>app.id==='ems');
-    const [nativeAccess,profiles]=await Promise.all([probeEmsScope(session,ems),readNativeProfiles(session,available)]);
+    // Loading the Portal home page must not boot a JVM for every cold local
+    // app. The real profile is still required at launch and SSO authorization.
+    const deferred=new Set(localRunner && !applicationSettingsEnabled
+      ? available.filter(app=>app.id!=='ems' && localRunner.dormant(app.companyId,app.id)) : []);
+    const [nativeAccess,profiles]=await Promise.all([
+      probeEmsScope(session,ems),readNativeProfiles(session,available.filter(app=>!deferred.has(app)))]);
     const scanner=Boolean(ems?.scannerOrigin && nativeAccess?.scope==='SCANNER');
     const apps=available.map(app=>{
       const id=app.id==='ems' && scanner ? 'ems-scanner' : app.id;
       if (profiles.has(app) && profiles.get(app)?.ready!==true) {
         return {id,companyId:app.companyId,profileReady:false,profileStatus:profiles.get(app) ? 'pending' : 'unknown'};
       }
-      return {id,companyId:app.companyId,launchUrl:config.portalOrigin+'/launch/'+id};
+      return {id,companyId:app.companyId,launchUrl:config.portalOrigin+'/launch/'+id,
+        ...(deferred.has(app) && {profileStatus:'on_launch'})};
     });
     const enabled=!assignedSync&&dataSync.available(activeCompany(session.user))&&(!syncPilot||isPilotActor(session)&&!isAdmin(session.user));
     const managesStaff=isAdmin(session.user)&&!legacySession(session);
@@ -700,10 +792,11 @@ function createPortalServer(options={}) {
         embeddedSettingsOfficeUsers:canOpenOfficeUsers(session),
       }:{}),
       ...(session.officeCompanyId?{officeLoginPath:officeLoginPath(session.officeCompanyId)}:{}),
-      ...(managesStaff && nativeProfiles.size ? {staffProfileSetup:[...nativeProfiles.keys()].map(app=>({
+      ...(managesStaff && roleBackends.size ? {staffProfileSetup:[...roleBackends.keys()].map(app=>({
         companyId:app.companyId,application:app.id.toUpperCase(),
       }))}:{}),
       officeStaffPasswordEnabled:canChangeOfficeStaffPassword(session),
+      ...(officeSetup && officeOwnerOnCreate(session) ? {officeSetup:true} : {}),
       officeStaffEnabled:officeStaffEnabled(session),officeStaffCreationSettings,officeOwnerOnCreate:officeOwnerOnCreate(session),officeEmsSettingsEnabled,officeEmsRegistryEnabled:officeEmsSettingsEnabled&&Boolean(config.officeEmsManagementDist),officeEmsRoleAdminEnabled:officeEmsSettingsEnabled&&roleNavigation,officeAdmin:isOfficeAdmin(session.user),centralPermissions:!!centralPermissions&&managesStaff,centralAccountManagement:centralPermissions?.accountManagement===true&&managesStaff,applicationOwnedPermissions:applicationOwnedPermissions&&managesStaff,canChangePassword:canChangePassword(session),...(session.pmsStaff?{signInWorkspace:'pms'}:{}),accountApplicationSettings:!!accountAppAccess&&isAdmin(session.user),packageAccessPolicy:packageAccessPolicy&&managesStaff,...(pmsStaffOnboarding&&isAdmin(session.user)?{pmsStaffOnboardingCompanyId:config.companyId}:{}),csrfToken:session.csrfToken,apps,hasWorkspaceApplications:hasWorkspaceApplications&&!legacySession(session),systems:systems||[],permissions:permissions||[],dataSync:{enabled,available:enabled&&['pms','crm','ems'].every(id=>apps.some(app=>app.id===id&&app.launchUrl))}};
   }
   function officeEmsClient(session) {
@@ -798,6 +891,7 @@ function createPortalServer(options={}) {
     if (session.issuer!==routing.modern || activeCompany(session.user)!==app.companyId) return null;
     const subject=session.user.id;
     try {
+      if (localRunner) await ensureInstance(app.companyId,app.id,true);
       const result=await upstream(backend.baseUrl,'/api/tagtog/profile-readiness',{token:session.accessToken,timeoutMs:3500});
       if (sessions.get(session.id)!==session || session.signingOut || activeCompany(session.user)!==app.companyId ||
           session.user.id!==subject) return null;
@@ -1055,21 +1149,33 @@ function createPortalServer(options={}) {
     if (url.search || (rawId && !Number.isSafeInteger(Number(rawId)))) {
       throw new HttpError(400,'Permintaan pengguna kantor tidak valid.');
     }
+    if (ownOffice && action==='roles') {
+      if (!packageProvisioning) throw new HttpError(404,'Pengaturan peran belum tersedia di kantor ini.');
+      if (request.method!=='GET') throw new HttpError(405,'Method not allowed.');
+      return json(res,200,await officeRoles.read(session,companyId,Number(rawId)));
+    }
     if (!(rawId ? request.method==='PUT' : ['GET','POST'].includes(request.method))) {
       throw new HttpError(405,'Method not allowed.');
     }
-    const directory=()=>readOfficeDirectory(session,endpoint,companyId);
-    if (request.method==='GET') return json(res,200,await directory());
+    const directory=()=>readOfficeDirectory(session,ownOffice?'/api/office/staff':endpoint,companyId);
+    if (request.method==='GET') {
+      const result=await directory();
+      const roleOptions=ownOffice ? officeRoles.options(session,companyId) : {};
+      const available=Object.fromEntries(Object.entries(roleOptions).filter(([code])=>result.applications.includes(code)));
+      return json(res,200,Object.keys(available).length ? {...result,roleOptions:available} : result);
+    }
     assertOrigin(request);
     assertCsrf(request,session);
-    const body=await readJson(request,2048);
-    let payload;
+    const body=await readJson(request,ownOffice ? 4096 : 2048);
+    let payload, roleUpdate, initialRoles;
     if (request.method==='POST') {
       if (ownOffice && !canCreateOfficeStaff(session)) {
         throw new HttpError(409,'Penyiapan email staf baru belum tersedia di portal ini.');
       }
       const hasPolicy=Object.hasOwn(body,'packageAccess');
-      const expectedKeys=hasPolicy?'email,fullName,packageAccess,password':'email,fullName,password';
+      const withRoles=ownOffice && hasPolicy && Object.hasOwn(body,'initialRoles');
+      const expectedKeys=withRoles?'email,fullName,initialRoles,packageAccess,password':
+        hasPolicy?'email,fullName,packageAccess,password':'email,fullName,password';
       if (Object.keys(body).sort().join(',')!==expectedKeys ||
           !validLookupEmail(normalizeEmail(body.email)) ||
           typeof body.fullName!=='string' || typeof body.password!=='string') {
@@ -1091,6 +1197,10 @@ function createPortalServer(options={}) {
         if (packageAccess.applications.some(app=>!current.applications.includes(app))) {
           throw new HttpError(400,'Pilih aplikasi dari paket aktif kantor ini.');
         }
+        if (withRoles) {
+          officeRoles.checkInitial(session,companyId,current,packageAccess,body.initialRoles);
+          initialRoles=body.initialRoles;
+        }
       }
       const email=normalizeEmail(body.email);
       await checkNewStaffLogin(email);
@@ -1101,13 +1211,18 @@ function createPortalServer(options={}) {
       }
       payload={status:body.status};
     } else {
-      if (Object.keys(body).sort().join(',')!=='applications,mode') {
+      const withRoles=ownOffice && Object.hasOwn(body,'roleChanges');
+      if (Object.keys(body).sort().join(',')!==(withRoles?'applications,expectedRevision,mode,roleChanges':'applications,mode')) {
         throw new HttpError(400,'Aturan akses aplikasi akun tidak valid.');
       }
       payload=readPackageAccess(body);
+      if (withRoles) {
+        roleUpdate=await officeRoles.prepare(session,companyId,Number(rawId),payload,body.roleChanges,body.expectedRevision);
+      }
     }
     const requestIam=ownOffice?officeIam:iam;
-    const result=await requestIam(session,endpoint,{method:request.method,body:payload});
+    const result=roleUpdate?.unchanged ? roleUpdate.member :
+      await requestIam(session,endpoint,{method:request.method,body:payload});
     if (request.method==='POST') {
       if (!Number.isSafeInteger(result?.id) || result.id<1 || result.email!==payload.email) {
         throw new HttpError(502,'IAM belum mengonfirmasi akun yang dibuat.');
@@ -1118,7 +1233,8 @@ function createPortalServer(options={}) {
         throw new HttpError(502,'IAM belum mengonfirmasi akses staf. Periksa daftar akun sebelum mencoba lagi.');
       }
       const configuredApps=config.applicationCatalog.some(app=>app.companyId===companyId);
-      const setup=ownOffice ? await prepareOfficeStaffProfiles(session,companyId,result,directory) : undefined;
+      const setup=initialRoles ? await officeRoles.setupNew(session,companyId,result.id,initialRoles) :
+        ownOffice ? await prepareOfficeStaffProfiles(session,companyId,result,directory) : undefined;
       return json(res,201,{...result,...(setup ? {staffSetup:setup} : configuredApps ? {staffSetup:{pending:true,profiles:[]}} : {}),
         ...(ownOffice&&officeLinkEnabled?{loginPath:officeLoginPath(companyId)}:{})});
     }
@@ -1127,6 +1243,12 @@ function createPortalServer(options={}) {
       throw new HttpError(502,'IAM belum mengonfirmasi akun yang diperbarui.');
     }
     if (action==='status' && payload.status==='INACTIVE') revokePortalSessions(session.issuer,targetId);
+    if (roleUpdate) {
+      if (result.officeAdmin!==false || result.status!=='ACTIVE' || !officeRoles.samePolicy(result.packageAccess,payload)) {
+        throw new HttpError(502,'IAM belum mengonfirmasi akses staf. Peran belum diubah.');
+      }
+      return json(res,200,{...result,staffSetup:await roleUpdate.save()});
+    }
     const setup=ownOffice && action==='package-access'
       ? await prepareOfficeStaffProfiles(session,companyId,result,directory) : undefined;
     return json(res,200,setup ? {...result,staffSetup:setup} : result);
@@ -1191,8 +1313,8 @@ function createPortalServer(options={}) {
         (selected!==undefined && !Array.isArray(selected)) ||
         Object.entries(roles).some(([code,role])=> !validInitialRole(code,role) ||
           (selected && !selected.includes(code)) ||
-          ![...nativeProfiles.keys()].some(app=>app.companyId===companyId && app.id.toUpperCase()===code))) {
-      throw new HttpError(400,'Pilih peran awal untuk aplikasi yang tersedia di kantor ini.');
+          ![...roleBackends.keys()].some(app=>app.companyId===companyId && app.id.toUpperCase()===code))) {
+      throw new HttpError(400,'Pilih peran untuk aplikasi yang tersedia di kantor ini.');
     }
     return roles;
   }
@@ -1385,7 +1507,8 @@ function createPortalServer(options={}) {
     if (!['GET','PUT'].includes(request.method)) throw new HttpError(405,'Method not allowed.');
     requireTagtogPermission(session,request.method==='GET'?'VIEW_PACKAGE':'EDIT_PACKAGE');
     const body=request.method==='PUT'?await readJson(request):undefined;
-    const saved=await iam(session,endpoint,{method:request.method,body});
+    const commit=()=>iam(session,endpoint,{method:request.method,body});
+    const saved=await localPackageUpdate(request,session,companyId,body,commit);
     const setup=packageEmsSetup && saved && (request.method==='PUT'
       ? packageEmsSetup.update(session,companyId,saved) : activeEms(saved)&&packageEmsSetup.status(companyId,saved));
     return json(res,200,setup?{...saved,emsStaffSetup:setup}:saved);
@@ -1451,10 +1574,12 @@ function createPortalServer(options={}) {
     return matches;
   }
   async function ensureInstance(companyId,app,backendOnly=false) {
-    if(typeof config.ensureInstance!=='function')return;
-    try{await config.ensureInstance(companyId,app,backendOnly);}catch{throw new HttpError(503,'Workspace kantor sedang tidak tersedia. Coba lagi sebentar.');}
+    try {
+      if (localRunner && await localRunner.ensure(companyId,app,backendOnly)) return;
+      if (typeof config.ensureInstance==='function') await config.ensureInstance(companyId,app,backendOnly);
+    } catch { throw new HttpError(503,'Workspace kantor sedang tidak tersedia. Coba lagi sebentar.'); }
   }
-  const publicFiles=new Set(['login.js','logout.js','set-password.js','auth.css','styles.css','app.js','config.js','admin.js','admin.css','office.js','office.css','integration.js','integration.css','classification-ui.js','sync-alerts-ui.js','ai-quota.js','ai-quota.css','theme.css','portal-shell.js','profile-password.js','account-menu.js','assets/company-directory.css','assets/inter-variable.woff2','assets/dm-sans-latin-600.woff2','assets/dm-sans-latin-700.woff2','assets/Inter-LICENSE.txt','assets/DM-Sans-LICENSE.txt']);
+  const publicFiles=new Set(['login.js','logout.js','set-password.js','auth.css','styles.css','app.js','config.js','admin.js','admin.css','staff-role-fields.js','office.js','office.css','integration.js','integration.css','classification-ui.js','sync-alerts-ui.js','ai-quota.js','ai-quota.css','theme.css','portal-shell.js','profile-password.js','account-menu.js','assets/company-directory.css','assets/inter-variable.woff2','assets/dm-sans-latin-600.woff2','assets/dm-sans-latin-700.woff2','assets/Inter-LICENSE.txt','assets/DM-Sans-LICENSE.txt']);
   publicFiles.add('crm-event-sync.js');
   publicFiles.add('crm-event-sync.css');
   publicFiles.add('crm-project-import.js');
@@ -1592,6 +1717,26 @@ function createPortalServer(options={}) {
       throw new HttpError(403,'Akses sinkronisasi tidak sesuai dengan kantor aktif.');
     return serve(res,'crm-event-sync.html',{crmParentOrigin});
   }
+  async function createOfficeWithOwner(session,input) {
+    const body=readCompanyWithOwner(input);
+    const {email}=body.owner;
+    await checkNewStaffLogin(email);
+    const result=await officeIam(session,'/api/companies/with-owner',{method:'POST',body});
+    const {company,owner}=result||{};
+    if (!positiveId(company?.id)||company.code!==body.company.code||
+        company.name!==body.company.name||company.status!=='ACTIVE'||
+        !positiveId(owner?.id)||owner.company?.id!==company.id||
+        owner.email!==email||owner.fullName!==body.owner.fullName||owner.status!=='ACTIVE'||
+        owner.officeAdmin!==true||owner.portalLoginRegistered!==true) {
+      throw new HttpError(502,'IAM belum mengonfirmasi kantor dan akses owner. Periksa daftarnya sebelum mencoba lagi.');
+    }
+    return {
+      company:{...body.company,id:company.id},
+      owner:{id:owner.id,email,fullName:owner.fullName,status:owner.status,officeAdmin:true,
+        company:{id:company.id},portalLoginRegistered:true},
+      ...(officeLinkEnabled?{loginPath:officeLoginPath(company.id)}:{}),
+    };
+  }
   const server=http.createServer(async(request,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');
     let applicationAccessSession;
@@ -1604,11 +1749,12 @@ function createPortalServer(options={}) {
         if (request.method==='GET' && pathname==='/api/project-import/projects') {
           return json(res,200,await projectImport.projects(session,projectImportClient(url)));
         }
-        if (request.method==='POST' && ['/api/project-import/preview','/api/project-import/apply'].includes(pathname)) {
+        if (request.method==='POST' && ['/api/project-import/preview','/api/project-import/apply','/api/project-import/sync'].includes(pathname)) {
           assertOrigin(request);assertCsrf(request,session);
           if (url.searchParams.size) throw new HttpError(400,'Gunakan pilihan proyek di dalam permintaan.');
           const body=await readJson(request,1024);
-          return json(res,200,pathname.endsWith('/preview') ? await projectImport.preview(session,body) : await projectImport.apply(session,body));
+          const action=pathname.slice('/api/project-import/'.length);
+          return json(res,200,await projectImport[action](session,body));
         }
         throw new HttpError(404,'Pilihan impor proyek tidak ditemukan.');
       }
@@ -1818,6 +1964,19 @@ function createPortalServer(options={}) {
         if(syncPilot?.isTester(session.user))throw new HttpError(403,'Akun uji hanya dapat menjalankan sinkronisasi di Portal.');
         const authorizedCompany=activeCompany(session.user);
         if(authorizedCompany===null||(!sso.sharedOffices&&authorizedCompany!==sso.companyId)||!(await allowedApplications(session)).some(app=>app.companyId===authorizedCompany&&app.clientId===sso.clientId))throw new HttpError(403,'Aplikasi tersebut berada di company lain atau aksesnya belum diberikan.');
+        if (officeSetup?.managed(authorizedCompany)) {
+          const native=config.applicationCatalog.find(row=>row.companyId===authorizedCompany && row.clientId===sso.clientId);
+          if (!native) throw new HttpError(403,'Aplikasi tidak tersedia untuk kantor ini.');
+          await ensureInstance(authorizedCompany,native.id,true);
+          const current=await authenticate(request,res);
+          if (current!==session || activeCompany(current.user)!==authorizedCompany ||
+              !(await allowedApplications(current)).some(app=>app.clientId===native.clientId)) {
+            throw new HttpError(403,'Akses sudah berubah. Buka kembali Portal.');
+          }
+          if (native.id!=='ems' && (await readNativeProfile(current,native))?.ready!==true) {
+            throw new HttpError(403,'Profil akun aplikasi belum siap. Minta admin kantor memeriksa pengaturannya.');
+          }
+        }
         const authorization=await iam(session,'/api/sso/authorize',{method:'POST',body:{clientId:sso.clientId,redirectUri:sso.redirectUri,codeChallenge:sso.codeChallenge,codeChallengeMethod:'S256'}});
         if(session.signingOut || sessions.get(cookieValue(request))!==session || session.expiresAt<=Date.now())throw new HttpError(401,'Please sign in to TAGTOG again.');
         const current=await authenticate(request,res);
@@ -1832,28 +1991,23 @@ function createPortalServer(options={}) {
         const route=pathname.slice('/api/admin'.length);
         const platformAdmin=route.match(platformAdminRoute);
         if (platformAdmin) return await managePlatformAdmins(request,res,url,session,platformAdmin);
+        const setupRoute = route.match(/^\/office-setup(?:\/([1-9]\d*))?$/);
+        if (setupRoute) {
+          if (!officeSetup || !officeOwnerOnCreate(session) || !['127.0.0.1','::ffff:127.0.0.1'].includes(request.socket.remoteAddress) ||
+              request.headers.host!==new URL(config.portalOrigin).host || url.search) throw new HttpError(404,'Not found.');
+          const id=Number(setupRoute[1]);
+          if (request.method==='GET') return json(res,200,setupRoute[1]?officeSetup.get(id):officeSetup.pending());
+          if (request.method!=='POST') throw new HttpError(405,'Method not allowed.');
+          const input=await readJson(request,4096);
+          if (!setupRoute[1]) return json(res,202,await officeSetup.create(session,input));
+          if (Object.keys(input).length) throw new HttpError(400,'Lanjutkan penyiapan kantor yang sudah dipilih.');
+          return json(res,202,officeSetup.retry(session,id));
+        }
         if (route==='/companies/with-owner') {
           if (!officeOwnerOnCreate(session)) throw new HttpError(404,'Pembuatan kantor dengan owner belum tersedia.');
           if (request.method!=='POST') throw new HttpError(405,'Method not allowed.');
           if (url.search) throw new HttpError(400,'Isi data kantor dan akun owner pertama.');
-          const body=readCompanyWithOwner(await readJson(request,4096));
-          const {email}=body.owner;
-          await checkNewStaffLogin(email);
-          const result=await officeIam(session,'/api'+route,{method:request.method,body});
-          const {company,owner}=result||{};
-          if (!Number.isSafeInteger(company?.id)||company.id<1||company.code!==body.company.code||
-              company.name!==body.company.name||company.status!=='ACTIVE'||
-              !Number.isSafeInteger(owner?.id)||owner.id<1||owner.company?.id!==company.id||
-              owner.email!==email||owner.fullName!==body.owner.fullName||owner.status!=='ACTIVE'||
-              owner.officeAdmin!==true||owner.portalLoginRegistered!==true) {
-            throw new HttpError(502,'IAM belum mengonfirmasi kantor dan akses owner. Periksa daftarnya sebelum mencoba lagi.');
-          }
-          return json(res,201,{
-            company:{...body.company,id:company.id},
-            owner:{id:owner.id,email,fullName:owner.fullName,status:owner.status,officeAdmin:true,
-              company:{id:company.id},portalLoginRegistered:true},
-            ...(officeLinkEnabled?{loginPath:officeLoginPath(company.id)}:{}),
-          });
+          return json(res,201,await createOfficeWithOwner(session,await readJson(request,4096)));
         }
         const firstAdminRoute=route.match(/^\/companies\/([1-9]\d*)\/first-super-admin$/);
         if (firstAdminRoute) return await firstEmsAdmin(request,res,url,session,Number(firstAdminRoute[1]));
@@ -1901,6 +2055,11 @@ function createPortalServer(options={}) {
             throw new HttpError(502,'IAM belum mengonfirmasi akses admin kantor.');
           }
           return json(res,200,{enabled:result.enabled});
+        }
+        const roleTarget = route.match(/^\/companies\/([1-9]\d*)\/users\/([1-9]\d*)\/staff-roles$/);
+        if (roleTarget) {
+          if (request.method!=='GET' || url.search) throw new HttpError(405,'Gunakan GET untuk membaca peran.');
+          return json(res,200,await staffRoles.list(session,Number(roleTarget[1]),Number(roleTarget[2])));
         }
         const setup = route.match(/^\/companies\/([1-9]\d*)\/users\/([1-9]\d*)\/staff-profiles$/);
         if (setup && staffProvisioning && !legacySession(session)) {
@@ -1962,7 +2121,8 @@ function createPortalServer(options={}) {
           if (url.search||!Number.isSafeInteger(targetId)||targetId===session.user.id) throw new HttpError(400,'Pilih akun staf yang valid.');
           const input=await readJson(request);
           const {expectedVersion,expectedCompanyId}=input;
-          if (Object.keys(input).some(key=>!['mode','applications','expectedVersion','expectedCompanyId','initialRoles'].includes(key))
+          if (Object.keys(input).some(key=>!['mode','applications','expectedVersion','expectedCompanyId','initialRoles','roleChanges'].includes(key))
+              || (input.roleChanges!==undefined && (input.initialRoles!==undefined || expectedCompanyId===undefined))
               ||!Number.isSafeInteger(expectedVersion)||expectedVersion<1
               ||(expectedCompanyId!==undefined&&(!Number.isSafeInteger(expectedCompanyId)||expectedCompanyId<1))) {
             throw new HttpError(400,'Muat ulang pengaturan akses akun lalu coba lagi.');
@@ -1970,6 +2130,12 @@ function createPortalServer(options={}) {
           const policy=readPackageAccess(input);
           const roles=readInitialRoles(session,expectedCompanyId,input.initialRoles,
             policy.mode==='RESTRICTED'?policy.applications:undefined);
+          let saveRoles;
+          if (input.roleChanges!==undefined) {
+            const selected=policy.mode==='RESTRICTED'?policy.applications:
+              (await iam(session,'/api/companies/'+expectedCompanyId+'/package'))?.applications;
+            saveRoles=await staffRoles.prepare(session,expectedCompanyId,targetId,input.roleChanges,selected);
+          }
           const result=await iam(session,'/api'+route,{method:'PUT',body:{
             ...policy,expectedVersion,...(expectedCompanyId!==undefined?{expectedCompanyId}:{}),
           }});
@@ -1977,7 +2143,7 @@ function createPortalServer(options={}) {
             throw new HttpError(502,'IAM belum mengonfirmasi akun yang diperbarui.');
           }
           confirmPackageAccess(result,policy,'IAM belum mengonfirmasi perubahan akses akun.');
-          const staffSetup=roles && await finishSelectedProfiles(session,expectedCompanyId,targetId,roles);
+          const staffSetup=saveRoles ? await saveRoles() : roles && await finishSelectedProfiles(session,expectedCompanyId,targetId,roles);
           return json(res,200,staffSetup ? {...result,staffSetup} : result);
         }
         const staffRoute=route.match(/^\/pms\/onboarding(?:\/([1-9]\d*))?$/);
@@ -1992,12 +2158,19 @@ function createPortalServer(options={}) {
         }
         if(accountAppAccess&&/^\/users\/\d+\/applications$/.test(route)){
           const body=request.method==='PUT'?await readJson(request):undefined;
-          if (!body || !Object.hasOwn(body,'initialRoles')) {
+          if (!body || (!Object.hasOwn(body,'initialRoles') && !Object.hasOwn(body,'roleChanges'))) {
             return json(res,200,await accountAppAccess.handle(route,request.method,session,body));
           }
           const settings=await accountAppAccess.handle(route,'GET',session);
-          const {initialRoles,...access}=body;
+          const {initialRoles,roleChanges,...access}=body;
           const companyId=settings.company?.id;
+          if (roleChanges!==undefined) {
+            if (initialRoles!==undefined || !Array.isArray(access.applications)) throw new HttpError(400,'Pilih aplikasi dan peran yang valid.');
+            const selected=[...access.applications,...settings.apps.filter(app=>app.effective && app.inherited).map(app=>app.code)];
+            const saveRoles=await staffRoles.prepare(session,companyId,Number(route.split('/')[2]),roleChanges,selected);
+            const result=await accountAppAccess.handle(route,'PUT',session,access);
+            return json(res,200,{...result,staffSetup:await saveRoles()});
+          }
           const roles=readInitialRoles(session,companyId,initialRoles,access.applications);
           const result=await accountAppAccess.handle(route,'PUT',session,access);
           return json(res,200,{...result,staffSetup:await finishSelectedProfiles(session,companyId,Number(route.split('/')[2]),roles)});
@@ -2021,13 +2194,16 @@ function createPortalServer(options={}) {
           if(!Number.isSafeInteger(companyId))throw new HttpError(400,'Select a valid company.');
           if(!['GET','PUT'].includes(request.method))throw new HttpError(405,'Method not allowed.');
           const body=request.method==='PUT'?await readJson(request):undefined;
-          const saved=await iam(session,'/api'+route,{method:request.method,body});
+          const commit=()=>iam(session,'/api'+route,{method:request.method,body});
+          const saved=await localPackageUpdate(request,session,companyId,body,commit);
+          if (saved?.officeSetup && officeSetup) return json(res,202,saved);
           const setup=packageEmsSetup && !legacySession(session) && saved &&
             (request.method==='PUT' ? packageEmsSetup.update(session,companyId,saved)
               : activeEms(saved) && packageEmsSetup.status(companyId,saved));
           return json(res,200,setup ? {...saved,emsStaffSetup:setup} : saved);
         }
         if(route==='/application-instances'&&request.method==='GET')return json(res,200,[...new Set(config.applicationCatalog.map(app=>app.companyId))].map(companyId=>({
+          ...(officeSetup?.managed(companyId) && {managedSetup:true}),
           companyId,apps:config.applicationCatalog.filter(app=>app.companyId===companyId).map(app=>({
             id:app.id,available:true,...(app.id==='ems' && (officeEmsClients.has(companyId) || officeEmsApp?.companyId===companyId) && session.issuer===routing.modern?{firstSuperAdmin:true}:{}),
             ...(centralPermissions?.managesAccounts(companyId,app.id)?{accountManagement:true}:{})
@@ -2220,12 +2396,13 @@ function createPortalServer(options={}) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Sesi belum bisa diperiksa · TAGTOG</title>
+  <link rel="icon" href="/assets/tagtog-symbol.svg?v=tg2" type="image/svg+xml">
   <link rel="stylesheet" href="/theme.css">
   <link rel="stylesheet" href="/auth.css">
 </head>
 <body class="auth-page">
   <main class="auth-form-panel auth-denied-panel">
-    <img class="auth-denied-brand" src="/assets/tagtog-logo.svg" width="132" height="29" alt="TAGTOG">
+    <img class="auth-denied-brand" src="/assets/tagtog-logo.svg" width="132" height="54" alt="TAGTOG">
     <div class="auth-form-wrap">
       <h1>Sesi belum bisa diperiksa</h1>
       <p class="auth-intro">Koneksi ke layanan masuk TAGTOG sedang terganggu. Coba lagi untuk melanjutkan ke aplikasi.</p>
@@ -2255,7 +2432,7 @@ function createPortalServer(options={}) {
   },60000);
   cleanup.unref();
   server.on('listening',()=>{if(config.backgroundSync)backgroundWorker.start();});
-  server.on('close',()=>{clearInterval(cleanup);packageEmsSetup?.close();backgroundWorker.close();dataSync.close();sessions.close();});
+  server.on('close',()=>{clearInterval(cleanup);officeSetup?.close();packageEmsSetup?.close();backgroundWorker.close();dataSync.close();sessions.close();});
   return server;
 }
 class ConfigFileError extends Error {}

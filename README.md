@@ -18,6 +18,8 @@ npm start
 
 Buka origin portal yang ditetapkan dalam konfigurasi. Buka halaman login melalui server Node agar sesi dan SSO berfungsi. Untuk konfigurasi lokal yang sudah ada, gunakan ID perusahaan yang terdaftar di IAM pada `portal.companyId`.
 
+Untuk mencoba **Tambah kantor** dengan akun admin, paket, dan database aplikasi terpisah, ikuti [panduan kantor uji lokal](ops/local-office/README.md). Fitur ini hanya aktif lewat perintah khusus di panduan tersebut.
+
 ## Pengujian
 
 ```bash

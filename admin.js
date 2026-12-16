@@ -49,26 +49,7 @@
   let returnFocus = null;
   let fieldSequence = 0;
 
-  // All server-supplied values become text nodes or DOM properties, never HTML.
-  function element(tag, attributes = {}, ...children) {
-    const result = document.createElement(tag);
-    const values = [];
-    for (const [key, value] of Object.entries(attributes)) {
-      if (value === false || value == null) continue;
-      if (['value', 'checked', 'selected'].includes(key)) { values.push([key, value]); continue; }
-      if (key === 'class') result.className = value;
-      else if (value === true) result.setAttribute(key, '');
-      else result.setAttribute(key, String(value));
-    }
-    for (const child of children.flat(Infinity)) if (child != null && child !== false) result.append(child instanceof Node ? child : document.createTextNode(String(child)));
-    for (const [key, value] of values) result[key] = value;
-    return result;
-  }
-  const button = (text, action, className = 'secondary-button') => {
-    const result = element('button', { type: 'button', class: className }, text);
-    result.addEventListener('click', action);
-    return result;
-  };
+  const {element, button, check, staffAccessGrid, staffRoleLabels} = window.tagtogStaffFields;
   const numericId = value => {
     const id = Number(value);
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error('This record has an unsupported ID. Reload the page and try again.');
@@ -99,7 +80,8 @@
   async function api(path, method = 'GET', body, signal) {
     const mutating = method !== 'GET';
     if (mutating && !state.session?.csrfToken) throw new Error('Your session is unavailable. Reload the portal and sign in again.');
-    const provisioning = method === 'POST' && (path === '/api/admin/users' || path.endsWith('/staff-profiles'));
+    const provisioning = (method === 'POST' && (path === '/api/admin/users' || path.endsWith('/staff-profiles'))) ||
+      (method === 'PUT' && body?.roleChanges);
     const timeout = AbortSignal.timeout(provisioning ? 60000 : 20000);
     const response = await fetch(path, {
       method, credentials: 'same-origin', cache: 'no-store', signal: signal ? AbortSignal.any([signal,timeout]) : timeout,
@@ -108,7 +90,7 @@
     });
     const data = response.status === 204 ? null : await response.json().catch(() => null);
     if (!response.ok) {
-      if (response.status === 401) throw new Error('Your session has expired. Sign in again, then reload this page.');
+      if (response.status === 401) throw Object.assign(new Error('Your session has expired. Sign in again, then reload this page.'),{status:401});
       const message = typeof data?.error?.message === 'string' ? data.error.message : typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `The request could not be completed (HTTP ${response.status}).`;
       const error = new Error(message.slice(0, 500));
       error.status = response.status;
@@ -205,10 +187,6 @@
     const input = element(tag, { id, ...attributes }, children);
     return { input, view: element('label', { class: 'field', for: id }, element('span', {}, title), input) };
   }
-  function check(title, checked = false, detail = '') {
-    const input = element('input', { type: 'checkbox', checked });
-    return { input, view: element('label', { class: 'checkbox-label' }, input, element('span', {}, title, detail ? element('small', {}, detail) : null)) };
-  }
   function closeDialog() { dialog.close(); }
   function openDialog(title, intro, content, {wide = false, packageForm = false} = {}) {
     if (!dialog.open) returnFocus = document.activeElement;
@@ -304,7 +282,7 @@
         return;
       }
       const details = [];
-      if (setup.review) details.push(`${setup.review} akun lama perlu konfirmasi tautan`);
+      if (setup.review) details.push(`${setup.review} identitas staf perlu dikonfirmasi`);
       if (setup.conflict) details.push(`${setup.conflict} tautan perlu diperiksa`);
       if (setup.inactive) details.push(`${setup.inactive} profil EMS nonaktif`);
       const incomplete = setup.pending + setup.unavailable + setup.total - setup.processed;
@@ -326,7 +304,7 @@
     const area = hasPackageAdminAccess() ? 'tagtog-admin' : 'admin';
     const path = `/api/${area}/companies/${recordId(company.id)}/package`;
     const loading = element('p', { class: 'package-dialog-loading', role: 'status' }, 'Memuat paket…');
-    const version = openDialog('Atur paket company', company.name, loading, {wide: true, packageForm: true});
+    const version = openDialog('Atur paket kantor', company.name, loading, {wide: true, packageForm: true});
     try {
       const response = await api(path);
       const current = response && Object.prototype.hasOwnProperty.call(response, 'data') ? response.data : response;
@@ -340,6 +318,24 @@
       const unit = field('Satuan', 'select', { value: 'months' }, [element('option', { value: 'days' }, 'Hari'), element('option', { value: 'months' }, 'Bulan'), element('option', { value: 'years' }, 'Tahun')]);
       const endsAt = field('Berakhir (WIB / UTC+7)', 'input', { type: 'datetime-local', required: true, step: 'any', value: wibInput(current?.endsAt || durationEnd(startsAt.input.value, 1, 'months')) });
       const choices = ['CRM', 'PMS', 'EMS'].map(code => ({ code, ...check(code, current?.applications?.includes(code) === true, { CRM: 'Relasi pelanggan', PMS: 'Proyek dan tugas', EMS: 'Event dan peserta' }[code]) }));
+      const managed = state.session?.officeSetup && state.instances.find(item=>item.companyId===company.id && item.managedSetup);
+      const changes = element('div',{class:'package-upgrade-note',role:'status',hidden:true});
+      function describeChanges() {
+        const previous = current?.applications || [];
+        const first = [], restored = [], removed = [];
+        for (const {code,input} of choices) {
+          if (input.checked && !previous.includes(code)) {
+            (managed.apps.some(app=>app.id===code.toLowerCase()) ? restored : first).push(code);
+          } else if (!input.checked && previous.includes(code)) removed.push(code);
+        }
+        const notes=[];
+        if (first.length) notes.push('Portal akan menyiapkan ' + first.join(' dan ') + '. Admin Kantor pertama akan mendapat peran ' + first.map(code=>setupLabels[code]).join(' dan ') + '.');
+        if (restored.length) notes.push(restored.join(' dan ') + ' akan menggunakan kembali data dan peran yang tersimpan.');
+        if (removed.length) notes.push('Akses ' + removed.join(' dan ') + ' akan ditutup untuk semua anggota. Data tetap tersimpan.');
+        changes.hidden=!notes.length;
+        changes.replaceChildren(...notes.map(note=>element('p',{},note)));
+      }
+      if (managed) choices.forEach(choice=>choice.input.addEventListener('change',describeChanges));
       const durationFields = element('div', { class: 'package-duration' }, count.view, unit.view);
       const preview = element('p', { class: 'package-preview', 'aria-live': 'polite' });
       const emsStatus = element('div', { class: 'package-preview', hidden: true });
@@ -363,7 +359,7 @@
       const fields = element('div', { class: 'package-dialog-body' },
         element('div', { class: 'package-form-grid' }, name.view, status.view),
         element('fieldset', {}, element('legend', {}, 'Aplikasi dalam paket'), element('div', { class: 'checkbox-list package-app-options' }, choices.map(choice => choice.view))),
-        emsStatus,
+        managed ? changes : null, emsStatus,
         element('p', { class: 'form-hint' }, 'Akses mengikuti paket dan izin akun. Kosongkan pilihan untuk menutup semua akses aplikasi.'),
         element('div', { class: 'package-form-grid' },
           element('div', { class: 'package-start-field' }, startsAt.view, now), mode.view),
@@ -384,6 +380,13 @@
             throw new Error('Paket sudah diubah administrator lain. Muat ulang paket terbaru, lalu periksa kembali perubahanmu.');
           }
           throw error;
+        }
+        if (state.session?.officeSetup && saved?.officeSetup) {
+          recentSetupId=company.id;
+          recentSetupLabel='Paket diperbarui';
+          pages.companies=1;
+          showOfficeSetup(saved.officeSetup);
+          return;
         }
         const setup = saved?.emsStaffSetup;
         closeDialog();
@@ -1411,7 +1414,7 @@
 
   function companySelect(title, value = '') {
     return field(title, 'select', { value: value == null ? '' : String(value) }, [
-      element('option', { value: '' }, 'Belum ada company'),
+      element('option', { value: '' }, 'Belum ada kantor'),
       ...state.companies.map(company => element('option', { value: recordId(company.id) }, `${company.name} · ${company.code}${company.status !== 'ACTIVE' ? ' · Tidak aktif' : ''}`))
     ]);
   }
@@ -1611,6 +1614,10 @@
   function renderCompanies() {
     const query = state.companySearch.trim().toLocaleLowerCase();
     const companies = state.companies.filter(company => `${company.name} ${company.code}`.toLocaleLowerCase().includes(query));
+    if (state.session?.officeSetup && (recentSetupId || pendingSetups.size)) {
+      const priority = id => id===recentSetupId ? 0 : pendingSetups.has(id) ? 1 : 2;
+      companies.sort((a,b)=>priority(a.id)-priority(b.id));
+    }
     const memberCounts = new Map();
     let assigned = 0;
     for (const user of state.users) {
@@ -1640,8 +1647,13 @@
       }
       const count = Number.isSafeInteger(company.memberCount) ? company.memberCount : memberCounts.get(String(company.id)) || 0;
       const readinessAvailable = canCheckOfficeReadiness();
-      return directoryRow(company.name, `${count} anggota`, 'Info kantor ' + company.name,
-        () => readinessAvailable ? showOfficeReadiness(company) : showCompanyInfo(company, count));
+      const job=pendingSetups.get(company.id);
+      const progress=job && directoryAction(job.status==='running'?'Lihat progres':'Lanjutkan',
+        'Penyiapan '+company.name,()=>showOfficeSetup(job));
+      const status=job ? job.status==='running'?'Sedang disiapkan':'Belum selesai' :
+        company.id===recentSetupId?recentSetupLabel:'';
+      return directoryRow(company.name, `${count} anggota` + (status?' · '+status:''), 'Info kantor ' + company.name,
+        () => readinessAvailable ? showOfficeReadiness(company) : showCompanyInfo(company, count),false,'Info',progress);
     });
     $('#companies-table').replaceChildren(rows.length
       ? element('ul', { class: 'directory-list company-list', role: 'list', 'aria-label': 'Daftar company' }, rows)
@@ -1867,7 +1879,179 @@
       button('Coba lagi', () => editStaffCreationLimit(company)), button('Tutup', closeDialog));
     }
   }
+
+  const officeSetupPath = '/api/admin/office-setup';
+  const setupLabels = {PMS:'Admin PMS',CRM:'Admin CRM',EMS:'Editor Event EMS'};
+  const setupDescriptions = {PMS:'Proyek',CRM:'Kontak',EMS:'Acara'};
+  let pendingSetups = new Map();
+  let recentSetupId = null;
+  let recentSetupLabel = 'Baru dibuat';
+  let setupPoll;
+  // A setup keeps running if its dialog was closed. Fetch only the pending
+  // list while there is work. Refresh the whole roster once it finishes.
+  function watchOfficeSetups() {
+    clearTimeout(setupPoll);
+    if (![...pendingSetups.values()].some(job=>job.status==='running')) return;
+    const pending = pendingSetups;
+    setupPoll = setTimeout(async()=>{
+      if (document.hidden || dialog.open) return watchOfficeSetups();
+      try {
+        const rows = await api(officeSetupPath);
+        if (pending!==pendingSetups) return;
+        if (dialog.open) return watchOfficeSetups();
+        const active = new Map(rows.map(job=>[job.companyId,job]));
+        if ([...pending.keys()].some(id=>!active.has(id))) return await reloadBase();
+        if (rows.some(job=>job.status!==pending.get(job.companyId)?.status)) {
+          pendingSetups=active;
+          renderCompanies();
+        }
+      } catch (error) {
+        if (error.status===403 || error.status===401) return failure(error);
+      }
+      watchOfficeSetups();
+    },3500);
+  }
+
+  function setupApplication(code,detail,control) {
+    return element(control ? 'label' : 'div', {class:'setup-app', 'data-application':code},
+      element('span',{class:'setup-app-code'},code),
+      element('div',{class:'setup-app-text'},element('strong',{},setupDescriptions[code]),element('small',{},setupLabels[code])),
+      control || detail);
+  }
+
+  function showOfficeSetup(job) {
+    const path = officeSetupPath + '/' + recordId(job.companyId);
+    const region = element('div',{class:'setup-progress',role:'status','aria-live':'polite'});
+    const actions = element('div',{class:'form-actions'});
+    const container = element('div',{class:'setup-result'},region,actions);
+    const version = openDialog(job.name, job.plan + ' · Berakhir ' + packageDate(job.endsAt), container);
+    const current = () => dialog.open && version === dialogVersion;
+    let last = '';
+    function schedule() {
+      setTimeout(() => { if (current()) checkProgress(); },1800);
+    }
+    async function checkProgress(retry=false) {
+      try {
+        const updated = await api(path,retry?'POST':'GET');
+        if (current()) draw(updated);
+      } catch (error) {
+        if (!current()) return;
+        last = '';
+        const message = error.status===401 ? 'Sesi berakhir. Masuk lagi sebagai Super Admin TAGTOG untuk melanjutkan.' :
+          error.status===403 ? 'Akun ini tidak lagi bisa mengelola kantor.' : 'Status belum bisa dimuat. Periksa koneksi, lalu coba lagi.';
+        region.replaceChildren(element('p',{class:'setup-message'},message));
+        actions.replaceChildren(button('Tutup',closeDialog),button('Periksa lagi',()=>checkProgress(),'primary-button'));
+      }
+    }
+    function draw(status) {
+      const done = status.status === 'ready', running = status.status === 'running';
+      if (running) schedule();
+      const snapshot = JSON.stringify(status);
+      if (snapshot===last) return;
+      last = snapshot;
+      if (done) pendingSetups.delete(status.companyId);
+      else pendingSetups.set(status.companyId,status);
+      watchOfficeSetups();
+      renderCompanies();
+      const heading = done ? (status.upgrade ? 'Aplikasi baru siap digunakan' : 'Kantor siap digunakan') : !running ? 'Penyiapan belum selesai' :
+        ({workspace:'Menyiapkan aplikasi',package:'Mengaktifkan paket',profiles:'Memeriksa peran admin'})[status.step];
+      const note = status.upgrade ? (done ? 'Paket sudah diperbarui. Admin Kantor bisa mengatur akses staf dari Pengguna Kantor.' :
+        running ? 'Portal sedang menambahkan aplikasi ke kantor ini. Kamu bisa melihat progres di daftar kantor.' : status.message) :
+        done ? 'Admin Kantor sudah bisa masuk ke TAGTOG dan menambah staf lewat Pengguna Kantor.' :
+        running ? 'Kantor dan admin sudah tersimpan. Kamu bisa menutup jendela ini dan melihat progres di daftar kantor.' : status.message;
+      const states = {waiting:'Menunggu', starting:'Menyiapkan', connected:'Terhubung', ready:'Siap', failed:'Perlu dicek'};
+      region.dataset.state = status.status;
+      region.replaceChildren(element('h3',{},element('span',{class:'setup-indicator','aria-hidden':'true'},done?'✓':running?'':'!'),heading),
+        element('p',{class:'setup-message'},note),
+        element('div',{class:'setup-apps'},status.applications.map(({application,state})=>setupApplication(application,
+          element('span',{class:'setup-state','data-state':state},states[state])))));
+      actions.replaceChildren(button(done?'Selesai':'Tutup',closeDialog,done?'primary-button':'secondary-button'));
+      if (done) {
+        const login = field('Tautan masuk Admin Kantor','input',{readonly:true,value:new URL('/login',location.origin).href});
+        const copy = button('Salin tautan',async()=>{
+          try {await navigator.clipboard.writeText(login.input.value);copy.textContent='Tersalin';}
+          catch {login.input.select();}
+        });
+        region.append(element('div',{class:'setup-link'},login.view,copy));
+        reloadBase().catch(failure);
+      } else if (!running) {
+        const again = button('Lanjutkan penyiapan',()=>{
+          again.disabled=true;
+          again.textContent='Memeriksa…';
+          last='';
+          checkProgress(true);
+        },'primary-button');
+        actions.append(again);
+      }
+    }
+    draw(job);
+  }
+
+  function addOffice() {
+    const name = field('Nama kantor','input',{required:true,maxlength:160,autocomplete:'organization',placeholder:'Karya Nusantara'});
+    const code = field('Kode kantor','input',{required:true,maxlength:64,pattern:'[A-Za-z0-9][A-Za-z0-9_\\-]{0,63}',autocomplete:'off'});
+    let customCode = false;
+    code.input.addEventListener('input',()=>{customCode=!!code.input.value;});
+    name.input.addEventListener('input',()=>{
+      if (!customCode) code.input.value=name.input.value.toUpperCase().replace(/[^A-Z0-9]+/g,'-').slice(0,64).replace(/^-|-$/g,'');
+    });
+    const admin = field('Nama lengkap','input',{required:true,maxlength:160,autocomplete:'off'});
+    const email = field('Email kantor','input',{required:true,type:'email',maxlength:320,autocomplete:'off'});
+    const password = field('Password awal','input',{required:true,type:'password',minlength:8,maxlength:72,autocomplete:'new-password',placeholder:'Minimal 8 karakter'});
+    const toggle = button('Lihat',()=>{
+      const reveal = password.input.type === 'password';
+      password.input.type = reveal ? 'text':'password';
+      toggle.textContent = reveal ? 'Tutup':'Lihat';
+      toggle.setAttribute('aria-label',reveal?'Sembunyikan password':'Lihat password');
+    },'text-button setup-toggle');
+    toggle.setAttribute('aria-label','Lihat password');
+    toggle.setAttribute('aria-controls',password.input.id);
+    const account = element('div',{class:'setup-password'},password.view,toggle);
+    const choices = Object.keys(setupLabels).map(code=>{
+      const input=element('input',{type:'checkbox',value:code,'aria-label':code+' · '+setupLabels[code]});
+      return {input,view:setupApplication(code,null,input)};
+    });
+    const plan = field('Nama paket','input',{required:true,maxlength:120,placeholder:'Paket Operasional',autocomplete:'off'});
+    const ends = field('Berakhir pada (WIB)','input',{required:true,type:'datetime-local'});
+    const range=element('div',{class:'setup-duration'});
+    for (const [months,title] of [[1,'1 bulan'],[3,'3 bulan'],[12,'1 tahun']]) {
+      range.append(button(title,()=>{
+        const start=wibInput(new Date().toISOString()).slice(0,16);
+        ends.input.value=wibInput(durationEnd(start,months,'months')).slice(0,16);
+      },'text-button'));
+    }
+    const group = (label,...items)=>element('fieldset',{},element('legend',{},label),items);
+    const left = element('div',{class:'setup-column'},group('Kantor',name.view,code.view),
+      group('Admin Kantor',admin.view,email.view,account));
+    const right = element('div',{class:'setup-column'},group('Paket',plan.view,ends.view,range),
+      group('Aplikasi dan peran admin',element('div',{class:'setup-apps'},choices.map(c=>c.view))));
+    const form = element('form',{class:'setup-form'},element('div',{class:'setup-grid'},left,right),
+      formActions('Buat kantor','Batal'));
+    wireForm(form,async()=>{
+      const applications=choices.filter(c=>c.input.checked).map(c=>c.input.value);
+      if (!applications.length) throw new Error('Pilih minimal satu aplikasi untuk kantor ini.');
+      const endsAt=wibInstant(ends.input.value);
+      if (Date.parse(endsAt)<=Date.now()) throw new Error('Tanggal berakhir harus setelah waktu sekarang.');
+      if (new TextEncoder().encode(password.input.value).length>72) throw new Error('Password terlalu panjang. Kurangi jumlah karakter.');
+      const result=await api(officeSetupPath,'POST',{
+        company:{name:name.input.value.trim(),code:code.input.value.trim(),status:'ACTIVE'},
+        owner:{fullName:admin.input.value.trim(),email:email.input.value.trim(),password:password.input.value},
+        package:{name:plan.input.value.trim(),applications,endsAt},
+      });
+      password.input.value='';
+      recentSetupId=result.companyId;
+      recentSetupLabel='Baru dibuat';
+      state.companySearch='';
+      $('#company-search').value='';
+      pages.companies=1;
+      if (dialog.open && version===dialogVersion) showOfficeSetup(result);
+      await reloadBase().catch(failure);
+    });
+    const version=openDialog('Tambah kantor','Pilih aplikasi yang akan dipakai kantor ini. Paket mulai berlaku saat kantor dibuat.',form,{wide:true});
+  }
+
   function editCompany(company = null) {
+    if (!company && state.session?.officeSetup===true) return addOffice();
     const name = field('Nama company', 'input', { required: true, maxlength: 160, value: company?.name || '', autocomplete: 'organization' });
     const code = field('Kode company', 'input', { required: true, maxlength: 64, pattern: '[A-Za-z0-9][A-Za-z0-9_\\-]{0,63}', value: company?.code || '', placeholder: 'KODE_KANTOR', autocomplete: 'off' });
     if (!company && state.session?.officeOwnerOnCreate === true) {
@@ -1913,7 +2097,7 @@
   }
   function assignCompany(user) {
     const company = companySelect('Company akun', user.company?.id);
-    const form = element('form', {}, company.view, element('p', { class: 'form-hint' }, accountAppSettings() ? 'Pilih kantor pemilik akun ini. Matikan akses aplikasi jika akun akan pindah company. Perubahan company mengakhiri sesi aplikasi sebelumnya.' : 'Pilih kantor pemilik akun ini. Perubahan company mengakhiri sesi aplikasi sebelumnya. Pilih “Belum ada company” untuk melepas akses kantor.'), formActions('Simpan company'));
+    const form = element('form', {}, company.view, element('p', { class: 'form-hint' }, accountAppSettings() ? 'Pilih kantor pemilik akun ini. Matikan akses aplikasi jika akun akan pindah company. Perubahan company mengakhiri sesi aplikasi sebelumnya.' : 'Pilih kantor pemilik akun ini. Perubahan company mengakhiri sesi aplikasi sebelumnya. Pilih “Belum ada kantor” untuk melepas akses kantor.'), formActions('Simpan company'));
     wireForm(form, async () => {
       await api(`/api/admin/users/${recordId(user.id)}/company`, 'PUT', { companyId: company.input.value ? numericId(company.input.value) : null });
       closeDialog(); notify(`Company untuk ${userName(user)} diperbarui.`); await reloadBase().catch(failure);
@@ -2005,34 +2189,6 @@
       .map(row => row.application);
   }
 
-  function initialProfileRoles() {
-    const view = element('fieldset', { hidden: true }, element('legend', {}, 'Peran awal profil baru'));
-    const fields = new Map();
-    return {
-      view,
-      sync(applications) {
-        for (const [code, role] of fields) {
-          if (!applications.includes(code)) {
-            role.view.remove();
-            fields.delete(code);
-          }
-        }
-        for (const code of applications) {
-          if (fields.has(code)) continue;
-          const role = field(code, 'select', {}, [
-            code === 'CRM' ? element('option', { value: 'MANAGER' }, 'PIC CRM') : null,
-            element('option', { value: 'USER' }, code === 'CRM' ? 'User Klien CRM' : 'User ' + code),
-            code === 'EMS' ? null : element('option', { value: 'ADMIN' }, 'Admin ' + code),
-          ]);
-          fields.set(code, role);
-          view.append(role.view);
-        }
-        view.hidden = fields.size === 0;
-      },
-      value: () => Object.fromEntries([...fields].map(([code, role]) => [code, role.input.value])),
-    };
-  }
-
   function packageAccessFields(policy, included) {
     const mode = field('Aturan akses aplikasi', 'select', { value: policy?.mode || 'FOLLOW_PACKAGE' }, [
       element('option', { value: 'FOLLOW_PACKAGE' }, 'Ikuti paket kantor'),
@@ -2070,27 +2226,17 @@
         : choices.filter(choice => choice.input.checked && !choice.input.disabled).map(choice => choice.code),
     };
   }
-  function packageAccessForm(current, included, onSaved) {
+  function packageAccessForm(current) {
     const url = '/api/admin/users/' + recordId(current.id);
     const version = dialogVersion;
-    const access = packageAccessFields(current.packageAccess, included);
-    const configured = onSaved ? configuredStaffProfiles(current.company.id) : [];
-    const roles = initialProfileRoles();
-    const sync = () => roles.sync(configured.filter(code => access.selected().includes(code)));
-    access.view.addEventListener('change', sync);
-    sync();
-    const form = element('form', {}, access.view, roles.view,
-      onSaved ? element('div', { class: 'form-actions' }, element('button', { type: 'submit', class: 'primary-button' }, 'Simpan akses')) : formActions('Simpan akses', 'Batal'));
+    const access = packageAccessFields(current.packageAccess);
+    const form = element('form', {}, access.view, formActions('Simpan akses', 'Batal'));
     wireForm(form, async () => {
-      const saved = await api(`${url}/package-access`, 'PUT', {
-        ...access.value(),
-        expectedVersion: current.packageAccess.version,
-        expectedCompanyId: current.company.id,
-        ...(configured.length ? { initialRoles: roles.value() } : {}),
+      await api(url + '/package-access', 'PUT', {
+        ...access.value(), expectedVersion: current.packageAccess.version, expectedCompanyId: current.company.id,
       });
-      if (onSaved) onSaved(saved);
-      else if (dialog.open && version === dialogVersion) closeDialog();
-      notify(saved.staffSetup ? staffSetupMessage(saved.staffSetup, false) : 'Akses aplikasi akun diperbarui.');
+      if (dialog.open && version === dialogVersion) closeDialog();
+      notify('Akses aplikasi akun diperbarui.');
       await reloadBase().catch(failure);
     });
     return form;
@@ -2115,26 +2261,17 @@
       content.replaceChildren(element('p', { class: 'form-error', role: 'alert' }, error.message));
     }
   }
-  function accountApplicationsForm(settings, url, onSaved) {
+  function accountApplicationsForm(settings, url) {
     const choices = settings.apps.map(app => {
       const inherited = app.inherited && !app.enabled;
-      const detail = inherited && onSaved ? 'Akses bawaan akun lama' :
-        app.reason || (app.effective ? 'Akses aktif.' : 'Termasuk dalam paket company.');
+      const detail = app.reason || (app.effective ? 'Akses aktif.' : 'Termasuk dalam paket company.');
       const field = check(app.code, app.enabled || inherited, detail);
       field.input.disabled = !app.canGrant && !app.enabled;
       return { ...field, app };
     });
-    const actions = choices.some(choice => !choice.input.disabled)
-      ? onSaved ? element('div', { class: 'form-actions' }, element('button', { type: 'submit', class: 'primary-button' }, 'Simpan akses'))
-        : formActions('Simpan akses aplikasi')
-      : null;
-    const configured = onSaved ? configuredStaffProfiles(settings.company?.id) : [];
-    const roles = initialProfileRoles();
+    const actions = choices.some(choice => !choice.input.disabled) ? formActions('Simpan akses aplikasi') : null;
     const selected = () => choices.filter(choice => choice.input.disabled ? choice.app.enabled : choice.input.checked)
       .map(choice => choice.app.code);
-    const sync = () => roles.sync(configured.filter(code => selected().includes(code)));
-    for (const choice of choices) choice.input.addEventListener('change', sync);
-    sync();
     const version = dialogVersion;
     const form = element('form', {},
       !settings.company ? element('p', { class: 'notice' }, 'Pilih company di daftar akun sebelum menambahkan akses aplikasi.') : null,
@@ -2142,16 +2279,12 @@
       element('fieldset', {}, element('legend', {}, 'Aplikasi yang dapat dibuka'),
         element('div', { class: 'checkbox-list' }, choices.map(choice => choice.view)),
         element('p', { class: 'form-hint' }, 'Hilangkan centang untuk mencabut akses aplikasi. Profil dan data aplikasi tetap tersimpan.')),
-      configured.length ? element('p', { class: 'form-hint' }, 'Simpan akses untuk menyiapkan profil aplikasi yang dipilih.') : null,
-      onSaved ? null : element('p', { class: 'form-hint' }, centralPermissions() ? 'Atur izin kerja dari menu Role & izin aplikasi pada akun pengguna.' : 'Atur izin kerja di aplikasi masing-masing.'),
-      roles.view,
+      element('p', { class: 'form-hint' }, centralPermissions() ? 'Atur izin kerja dari menu Role & izin aplikasi pada akun pengguna.' : 'Atur izin kerja di aplikasi masing-masing.'),
       actions);
     if (actions) wireForm(form, async () => {
-      const saved = await api(url, 'PUT', { applications: selected(), expectedRevision: settings.revision,
-        ...(configured.length ? { initialRoles: roles.value() } : {}) });
-      if (onSaved) await onSaved(saved);
-      else if (dialog.open && version === dialogVersion) closeDialog();
-      notify(saved.staffSetup ? staffSetupMessage(saved.staffSetup, false) : 'Akses aplikasi diperbarui.');
+      await api(url, 'PUT', { applications: selected(), expectedRevision: settings.revision });
+      if (dialog.open && version === dialogVersion) closeDialog();
+      notify('Akses aplikasi diperbarui.');
       await reloadBase().catch(failure);
     });
     return form;
@@ -2195,7 +2328,10 @@
       renderCompanies();
       return;
     }
-    const [users, roles, companies, instances] = await Promise.all([api('/api/admin/users'), api('/api/admin/roles'), api('/api/admin/companies'), api('/api/admin/application-instances')]);
+    const [users, roles, companies, instances, pending] = await Promise.all([api('/api/admin/users'), api('/api/admin/roles'),
+      api('/api/admin/companies'), api('/api/admin/application-instances'), state.session?.officeSetup ? api(officeSetupPath) : []]);
+    pendingSetups = new Map(pending.map(job=>[job.companyId,job]));
+    watchOfficeSetups();
     if (!Array.isArray(users) || !Array.isArray(roles) || !Array.isArray(companies) || !Array.isArray(instances)) throw new Error('The access service returned an invalid list.');
     state.users = users; state.roles = roles; state.companies = companies; state.instances = instances;
     directoryAccess = null;
@@ -2213,76 +2349,67 @@
   }
   function createUser() {
     const selectedApp = centralAccountManagement() && permissionApps.includes(userDirectory.view) ? userDirectory.view : null;
-    const name = field('Full name', 'input', { required: true, maxlength: 160, autocomplete: 'name' });
+    const name = field('Nama lengkap', 'input', { required: true, maxlength: 160, autocomplete: 'name' });
     const email = field('Email', 'input', { type: 'email', required: true, maxlength: 254, autocomplete: 'off' });
-    const password = field('Initial password', 'input', { type: 'password', required: true, minlength: 8, maxlength: 128, autocomplete: 'new-password' });
+    const password = field('Password awal', 'input', { type: 'password', required: true, minlength: 8, maxlength: 128, autocomplete: 'new-password' });
     const company = selectedApp
       ? field('Company','select',{required:true,value:state.companyFilter},managedUserCompanies(selectedApp)
         .map(item=>element('option',{value:recordId(item.id)},item.name)))
-      : companySelect('Company (opsional)', state.companies.some(item => String(item.id) === state.companyFilter) ? state.companyFilter : '');
+      : companySelect('Kantor (opsional)', state.companies.some(item => String(item.id) === state.companyFilter) ? state.companyFilter : '');
     const choices = state.roles.filter(role => ordinaryRole(role) && role.status === 'ACTIVE' &&
       (!managesPlatformAdmins() || role.code !== 'SUPER_ADMIN') &&
       (!applicationOwnedPermissions() || role.code === 'SUPER_ADMIN'))
       .map(role => ({ role, ...check(roleName(role), false, role.code) }));
     const access = packageAccessPolicy() ? packageAccessFields() : null;
     const pms = !centralAccountManagement() && !access && pmsOnboardingCompany() ? check('Beri akses PMS', false, 'Staf baru mendapat profil User · Internal di PMS.') : null;
-    const initialRoles = initialProfileRoles();
-    const firstAccess = element('fieldset', { hidden: true }, element('legend', {}, 'Akses aplikasi'));
+    const firstAccess = element('div', { hidden: true });
     const initialAccessStatus = element('p', { class: 'form-hint', role: 'status', hidden: true });
-    let firstChoices = [];
-    let includedApps = [];
+    let staffAccess;
     let currentCompany = null;
     let loadingApps = false;
+    let requestId = 0;
     const profileSetupEnabled = () => Boolean((access || accountAppSettings()) &&
       configuredStaffProfiles(company.input.value).length);
-    const syncInitialRoles = () => {
-      const selected = access
-        ? includedApps.filter(code => access.value().mode === 'FOLLOW_PACKAGE' || access.selected().includes(code))
-        : firstChoices.filter(choice => choice.input.checked).map(choice => choice.code);
-      initialRoles.sync(configuredStaffProfiles(company.input.value).filter(code => selected.includes(code)));
-    };
     async function loadInitialApps() {
       currentCompany = company.input.value;
-      const requested = currentCompany;
-      includedApps = [];
-      firstChoices = [];
+      const id = ++requestId;
+      const configured = configuredStaffProfiles(currentCompany);
+      staffAccess = null;
       firstAccess.hidden = true;
-      syncInitialRoles();
+      firstAccess.replaceChildren();
       loadingApps = profileSetupEnabled();
       initialAccessStatus.hidden = !loadingApps;
+      if (access) access.view.hidden = loadingApps || !currentCompany;
       if (!loadingApps) return;
       initialAccessStatus.textContent = 'Memuat aplikasi dari paket kantor…';
       try {
-        const plan = await api('/api/admin/companies/' + recordId(requested) + '/package');
-        if (currentCompany !== requested) return;
-        includedApps = plan?.active === true && Array.isArray(plan.applications) ? plan.applications : [];
-        if (!access) {
-          firstChoices = configuredStaffProfiles(requested).filter(code => includedApps.includes(code))
-            .map(code => ({ code, ...check(code) }));
-          for (const choice of firstChoices) choice.input.addEventListener('change', syncInitialRoles);
-          firstAccess.replaceChildren(element('legend', {}, 'Aplikasi yang dapat dibuka'),
-            element('div', { class: 'checkbox-list' }, firstChoices.map(choice => choice.view)));
-          firstAccess.hidden = firstChoices.length === 0;
-        }
-        initialAccessStatus.hidden = includedApps.length > 0;
-        initialAccessStatus.textContent = 'Kantor ini belum memiliki paket aplikasi aktif.';
-        syncInitialRoles();
+        const plan = await api('/api/admin/companies/' + recordId(currentCompany) + '/package');
+        if (id !== requestId) return;
+        const included = plan?.active && Array.isArray(plan.applications) ? plan.applications : [];
+        const apps = Object.keys(staffRoleLabels).filter(code => included.includes(code) && configured.includes(code))
+          .map(code => ({ code, checked:false }));
+        const profiles = apps.map(({code}) => ({ application:code, state:'missing',
+          options:Object.entries(staffRoleLabels[code]).map(([code,label]) => ({code,label})) }));
+        staffAccess = staffAccessGrid(apps, profiles, access && apps.length === included.length ? {mode:'RESTRICTED'} : null);
+        firstAccess.replaceChildren(staffAccess.view);
+        firstAccess.hidden = false;
+        initialAccessStatus.hidden = true;
       } catch {
-        if (currentCompany !== requested) return;
-        initialAccessStatus.textContent = 'Paket kantor belum bisa diperiksa. Akses bisa diatur setelah akun dibuat.';
+        if (id !== requestId) return;
+        initialAccessStatus.textContent = 'Paket kantor belum bisa dimuat. Pilih kembali kantor untuk mencoba lagi.';
       } finally {
-        if (currentCompany === requested) loadingApps = false;
+        if (id === requestId) loadingApps = false;
       }
     }
     const roles = element('fieldset', {}, element('legend', {}, applicationOwnedPermissions() ? 'Administrator TAGTOG' : 'Kelompok akses TAGTOG'), element('div', { class: 'checkbox-list' }, choices.length ? choices.map(choice => choice.view) : 'Belum ada kelompok aktif.'));
     const advanced = element('details', { class: 'account-advanced' },
       element('summary', {}, 'Pengaturan lanjutan'), roles);
     const hint = element('p', { class: 'form-hint' }, access
-      ? 'Pilih company agar akun staf bisa mengikuti paket kantornya.'
+      ? 'Pilih kantor untuk melihat aplikasi yang tersedia.'
       : accountAppSettings() ? 'Setelah akun dibuat, pilih Akses aplikasi untuk menentukan aplikasi yang bisa dibuka.' : 'Akun tanpa role belum memiliki akses aplikasi.');
-    const actions = formActions(portalStaffDirectory() ? 'Buat akun' : 'Create user');
-    const form = element('form', {}, name.view, email.view, password.view, element('p', { class: 'form-hint' }, 'Use at least 8 characters. Share the initial password through your approved private channel.'), company.view,
-      access?.view, firstAccess, initialAccessStatus, initialRoles.view,
+    const actions = formActions(portalStaffDirectory() ? 'Buat akun' : 'Create user', 'Batal');
+    const form = element('form', {}, name.view, email.view, password.view, element('p', { class: 'form-hint' }, 'Gunakan minimal 8 karakter. Berikan password langsung kepada staf.'), company.view,
+      access?.view, firstAccess, initialAccessStatus,
       pms ? element('div', { class: 'checkbox-list' }, pms.view) : null, hint, advanced, actions);
     const elevatedRole = choices.find(choice => choice.role.code === 'SUPER_ADMIN');
     const sync = () => {
@@ -2293,7 +2420,7 @@
         if (hasCompany) elevatedRole.input.checked = false;
       }
       if (access) {
-        access.view.hidden = !hasCompany;
+        access.view.hidden = !hasCompany || profileSetupEnabled();
         hint.hidden = hasCompany;
       }
       if (pms) {
@@ -2306,12 +2433,11 @@
         roles.disabled = pms.input.checked;
         hint.hidden = pms.input.checked || modernSetup;
         password.input.maxLength = pms.input.checked ? 72 : 128;
-        actions.querySelector('button[type=submit]').textContent = pms.input.checked ? 'Buat akun dan beri akses PMS' : 'Create user';
+        actions.querySelector('button[type=submit]').textContent = pms.input.checked ? 'Buat akun dan beri akses PMS' : 'Buat akun';
       }
       if (currentCompany !== company.input.value) void loadInitialApps();
     };
     company.input.addEventListener('change', sync);
-    access?.view.addEventListener('change', syncInitialRoles);
     pms?.input.addEventListener('change', sync);
     sync();
     wireForm(form, async () => {
@@ -2322,7 +2448,9 @@
         password: password.input.value,
         companyId: company.input.value ? numericId(company.input.value) : null
       };
-      if (access && account.companyId !== null) account.packageAccess = access.value();
+      if (profileSetupEnabled() && !staffAccess) throw new Error('Muat kembali paket kantor sebelum menyimpan.');
+      if (access && account.companyId !== null) account.packageAccess = staffAccess
+        ? {mode:'RESTRICTED', ...staffAccess.access()} : access.value();
       const withPms = pms?.input.checked === true;
       let created;
       if (withPms) {
@@ -2344,7 +2472,7 @@
         created = await api('/api/admin/users', 'POST', {
           ...account,
           roleIds: choices.filter(choice => choice.input.checked && !choice.input.disabled).map(choice => numericId(choice.role.id)),
-          ...(profileSetupEnabled() ? { initialRoles: initialRoles.value() } : {}),
+          ...(staffAccess ? { initialRoles: staffAccess.roles() } : {}),
         });
       }
       password.input.value = '';
@@ -2368,7 +2496,7 @@
       }
     });
     openDialog(selectedApp ? 'Tambah pengguna ' + selectedApp.toUpperCase() : portalStaffDirectory() ? 'Tambah staf' : 'Create central account',
-      applicationOwnedPermissions() ? 'Staf masuk lewat TAGTOG. Atur peran kerjanya di aplikasi yang dipakai.' :
+      applicationOwnedPermissions() ? 'Pilih kantor, centang aplikasi, lalu pilih peran staf.' :
         centralAccountManagement() ? 'Buat akun TAGTOG, lalu siapkan akun aplikasi dari sini.' : 'Create an IAM identity and choose its initial roles.', form);
   }
   function editStaffProfile(user) {
@@ -2417,145 +2545,99 @@
     return saved + ' Staf bisa langsung membuka ' + result.profiles.map(row => row.application).join(', ') + '.';
   }
 
-  function editStaffApplications(user, initial) {
-    const access = element('div', { role: 'status' }, 'Memuat akses aplikasi…');
-    const profiles = element('div', { class: 'staff-app-profiles' });
-    const content = element('div', { class: 'staff-app-editor' },
-      element('section', {}, element('h3', {}, 'Akses masuk'), access),
-      element('section', {}, element('h3', {}, 'Akun aplikasi'), profiles));
-    const version = openDialog('Edit akses aplikasi', `${userName(user)} · ${user.company.name}`, content);
+  async function editStaffApplications(user, initial) {
+    const content = element('div', { class: 'staff-app-editor', role: 'status' }, 'Memuat akses dan peran…');
+    const version = openDialog('Edit akses aplikasi', userName(user) + ' · ' + user.company.name, content);
     const stillOpen = () => dialog.open && version === dialogVersion;
     const companyId = recordId(user.company.id);
     const url = '/api/admin/users/' + recordId(user.id);
-    const setup = '/api/admin/companies/' + companyId + '/users/' + recordId(user.id) + '/staff-profiles';
-    const profileStates = new Map((initial?.profiles || []).map(row => [row.application, row]));
-    const configuredSetup = configuredStaffProfiles(companyId);
-    const updateProfileStates = saved => {
-      for (const row of saved?.staffSetup?.profiles || []) profileStates.set(row.application, row);
-    };
+    const staff = '/api/admin/companies/' + companyId + '/users/' + recordId(user.id);
+    const reviews = new Map((initial?.profiles || []).map(row => [row.application, row]));
 
-    function renderProfiles(current, accessBlock, legacyPmsSetup = false) {
-      const configured = state.instances.find(row => row.companyId === current.company.id)?.apps || [];
-      profiles.replaceChildren(...permissionApps.map(app => {
-        const code = app.toUpperCase();
-        const instance = configured.find(row => row.id === app && row.available === true);
-        const active = current.status === 'ACTIVE' && current.company.status === 'ACTIVE';
-        const pmsOnboarding = app === 'pms' && legacyPmsSetup && !configuredSetup.includes(code);
-        const blocked = !active ? 'Akun atau kantor tidak aktif.' :
-          (!pmsOnboarding && accessBlock(code)) || (!instance ? 'Aplikasi kantor belum disiapkan.' : '');
-        const status = element('p', { class: 'form-hint', role: 'status' });
-        const actions = element('div', { class: 'staff-app-profile-actions' });
-        const row = element('div', { class: 'staff-app-profile' },
-          element('strong', {}, code), status, actions);
-
-        function render() {
-          actions.replaceChildren();
-          const profile = profileStates.get(code);
-          if (blocked) {
-            status.textContent = blocked;
-            return;
-          }
-          status.textContent = {
-            ready: 'Akun siap digunakan.',
-            inactive: 'Akun tertaut. Cek statusnya di ' + code + '.',
-            conflict: 'Periksa profil lama atau status akun di ' + code + ' bersama Admin TAGTOG.',
-            role_pending: 'Profil lama mempertahankan perannya. Ubah peran di Pengaturan ' + code + '.',
-            unavailable: 'Aplikasi kantor belum disiapkan.',
-            pending: 'Akun belum dikonfirmasi oleh ' + code + '.',
-            review: 'Konfirmasi akun ' + code + ' yang ditemukan untuk ' + current.email + '.',
-          }[profile?.state] || (app === 'ems' ? 'EMS menggunakan akun TAGTOG staf ini.' : '');
-          const preparedOnSave = configuredSetup.includes(code);
-          if ((packageAccessPolicy() || pmsOnboarding || preparedOnSave) && (!preparedOnSave || profile) &&
-              !['ready','role_pending'].includes(profile?.state)) {
-            actions.append(profile?.state === 'review'
-              ? button('Konfirmasi akun ' + code, event => prepare(event.currentTarget, profile.candidateId), 'text-button')
-              : button('Siapkan akun ' + code, event => prepare(event.currentTarget), 'text-button'));
-          }
-        }
-
-        async function prepare(control, existingUserId) {
-          control.disabled = true;
-          status.textContent = 'Menyiapkan akun ' + code + '…';
-          try {
-            const result = pmsOnboarding
-              ? await api('/api/admin/pms/onboarding/' + recordId(current.id), 'POST')
-              : await api(setup, 'POST', existingUserId
-                ? { application: code, existingUserId } : { application: code });
-            if (!stillOpen() || !row.isConnected) return;
-            const profile = pmsOnboarding ? { state: 'ready' } :
-              result.profiles.find(item => item.application === code);
-            if (!profile) throw new Error('Akses ' + code + ' belum tersedia untuk akun ini. Muat ulang pengaturan.');
-            profileStates.set(code, profile);
-            render();
-            actions.querySelector('button')?.focus({ preventScroll: true });
-            if (pmsOnboarding) await loadSettings();
-            if (profile.state === 'ready') reloadBase().catch(failure);
-          } catch (error) {
-            if (stillOpen() && row.isConnected) {
-              status.textContent = error.code === 'PMS_EXISTING_PROFILE_NEEDS_LINK'
-                ? 'Email ini sudah terdaftar di PMS. Hubungi admin PMS untuk menyelesaikan penyiapan akun.'
-                : error.message;
-            }
-          } finally {
-            control.disabled = false;
-          }
-        }
-
-        render();
-        return row;
-      }));
+    async function confirmIdentity(issue, control) {
+      control.disabled = true;
+      try {
+        const saved = await api(staff + '/staff-profiles', 'POST', {
+          application:issue.application, existingUserId:issue.candidateId,
+        });
+        if (!stillOpen()) return;
+        const confirmed = saved.profiles.find(item => item.application === issue.application);
+        reviews.set(issue.application, confirmed?.state === 'ready' ? {state:'confirmed',role:issue.role} : confirmed);
+        await load();
+      } catch (error) {
+        if (stillOpen()) { control.disabled = false; failure(error); }
+      }
     }
 
-    async function loadSettings() {
+    async function load() {
       try {
         const current = await api(url);
         if (!stillOpen()) return;
         if (current?.id !== user.id || current.company?.id !== user.company.id || platformUser(current)) {
-          throw new Error('Data akun atau company berubah. Muat ulang daftar akun.');
+          throw new Error('Akun atau kantor berubah. Muat ulang daftar staf.');
         }
-        if (current.packageAccess && packageAccessPolicy()) {
-          const plan = await api('/api/admin/companies/' + companyId + '/package');
-          if (!stillOpen()) return;
-          const included = Array.isArray(plan?.applications) ? plan.applications : [];
-          const paint = saved => {
-            if (!stillOpen()) return;
-            updateProfileStates(saved);
-            access.removeAttribute('role');
-            access.replaceChildren(packageAccessForm(saved, included, paint));
-            renderProfiles(saved, code => {
-              if (!included.includes(code)) return 'Di luar paket.';
-              if (plan?.active !== true) return 'Paket kantor tidak aktif.';
-              return saved.packageAccess.mode === 'FOLLOW_PACKAGE' || saved.packageAccess.applications.includes(code)
-                ? '' : 'Akses dibatasi untuk staf ini.';
-            });
-          };
-          paint(current);
-        } else if (accountAppSettings()) {
-          const settings = await api(url + '/applications');
-          if (!stillOpen()) return;
-          if (settings.company?.id !== current.company.id) throw new Error('Company akun berubah. Muat ulang daftar akun.');
-          access.removeAttribute('role');
-          access.replaceChildren(accountApplicationsForm(settings, url + '/applications', async saved => {
-            updateProfileStates(saved);
-            await loadSettings();
-          }));
-          const legacyPmsSetup = !packageAccessPolicy() && current.company.id === pmsOnboardingCompany() &&
-            settings.apps.some(app => app.code === 'PMS' && (app.canGrant || app.effective));
-          renderProfiles(current, code => {
+        const policy = current.packageAccess && packageAccessPolicy() ? current.packageAccess : null;
+        if (!policy && !accountAppSettings()) throw new Error('Akses aplikasi belum bisa diatur.');
+        const active = current.status === 'ACTIVE' && current.company.status === 'ACTIVE';
+        const [settings, roles] = await Promise.all([
+          api(policy ? '/api/admin/companies/' + companyId + '/package' : url + '/applications'),
+          active ? api(staff + '/staff-roles') : {profiles:[]},
+        ]);
+        if (!stillOpen()) return;
+        if (!policy && settings.company?.id !== current.company.id) {
+          throw new Error('Kantor berubah. Muat ulang daftar staf.');
+        }
+        const apps = [];
+        for (const code of Object.keys(staffRoleLabels)) {
+          if (policy) {
+            const included = settings?.active === true && settings.applications?.includes(code);
+            const checked = policy.mode === 'FOLLOW_PACKAGE' ? !!included : policy.applications.includes(code);
+            if (included || checked) apps.push({ code, checked, blocked: !active || !included,
+              reason: !included ? 'Di luar paket aktif.' : '' });
+          } else {
             const app = settings.apps.find(item => item.code === code);
-            return app?.effective ? '' : app?.reason || 'Akses belum diberikan.';
-          }, legacyPmsSetup);
-        } else {
-          throw new Error('Pengaturan akses akun ini belum tersedia.');
+            if (!app || !(app.enabled || app.canGrant || app.inherited || app.effective)) continue;
+            apps.push({ ...app, checked:app.enabled || app.inherited, fixed:app.inherited,
+              blocked: !active || !(app.effective || app.canGrant),
+              reason: app.inherited ? 'Akses mengikuti izin kantor.' : app.canGrant || app.effective ? '' : app.reason });
+          }
         }
+        const grid = staffAccessGrid(apps, roles.profiles, policy, reviews, confirmIdentity);
+        const form = element('form', {},
+          !active ? element('p', {class:'notice'}, 'Aktifkan staf dan kantor untuk mengatur peran.') : null,
+          grid.view, apps.length ? formActions('Simpan akses', 'Batal') : null);
+        content.removeAttribute('role');
+        content.replaceChildren(form);
+        if (!apps.length) return;
+        wireForm(form, async () => {
+          const changes = grid.changes();
+          const payload = { ...grid.access(), ...(Object.keys(changes).length ? {roleChanges:changes} : {}) };
+          const saved = policy
+            ? await api(url + '/package-access', 'PUT', {...payload, expectedCompanyId:current.company.id, expectedVersion:policy.version})
+            : await api(url + '/applications', 'PUT', {...payload, expectedRevision:settings.revision});
+          if (stillOpen()) {
+            const incomplete = saved.staffSetup?.profiles?.filter(row => row.state !== 'ready') || [];
+            if (incomplete.length || saved.staffSetup?.pending) {
+              reviews.clear();
+              for (const issue of incomplete) reviews.set(issue.application, {...issue,role:changes[issue.application]?.role});
+              await load();
+              if (stillOpen()) content.prepend(element('p', {class:'form-error', role:'alert'},
+                'Akses tersimpan. Periksa peran ' + (incomplete.map(row => row.application).join(', ') || 'aplikasi') + ' di bawah.'));
+            } else {
+              closeDialog();
+              notify('Akses dan peran ' + userName(user) + ' tersimpan.');
+            }
+          }
+          await reloadBase().catch(failure);
+        });
       } catch (error) {
         if (!stillOpen()) return;
-        access.removeAttribute('role');
-        access.replaceChildren(element('p', { class: 'form-error', role: 'alert' }, error.message));
-        profiles.replaceChildren();
+        content.removeAttribute('role');
+        content.replaceChildren(element('p', { class: 'form-error', role: 'alert' }, error.message),
+          button('Coba lagi', load));
       }
     }
-    return loadSettings();
+    await load();
   }
 
   function advancedUserSettings(user) {
@@ -3085,9 +3167,10 @@
       if (!hasPackageAdminAccess() && applicationOwnedPermissions()) {
         $('#roles-tab').hidden = true;
         $('#links-tab').hidden = true;
-        $('#admin-permission-intro').textContent = 'Atur role, proyek, event, dan izin scanner di aplikasi masing-masing.';
+        $('#admin-permission-intro').textContent = 'Pilih Edit akses aplikasi untuk mengatur peran staf. Penugasan proyek dan event tetap di aplikasi masing-masing.';
       }
       if (portalStaffDirectory()) $('[data-action="create-user"]').textContent = '+ Tambah staf';
+      if (state.session.officeSetup) $('[data-action="create-company"]').textContent = '+ Tambah kantor';
       await reloadBase();
       navigationReady = true;
       await selectTab(tabFromLocation());

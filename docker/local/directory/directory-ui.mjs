@@ -50,7 +50,7 @@ export function renderDirectoryShell(view) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(view.title)} · TAGTOG</title>
-<link rel="icon" href="/assets/tagtog-symbol.svg" type="image/svg+xml">
+<link rel="icon" href="/assets/tagtog-symbol.svg?v=tg2" type="image/svg+xml">
 <link rel="stylesheet" href="/assets/company-directory.css">
 <style>${styles}</style>
 </head>
@@ -58,7 +58,7 @@ export function renderDirectoryShell(view) {
   <a class="skip-link" href="#main">Lewati ke isi</a>
   <header class="portal-topbar">
     <a class="portal-brand" href="/" aria-label="Direktori TAGTOG">
-      <img src="/assets/tagtog-logo.svg" width="145" height="32" alt="TAGTOG">
+      <img src="/assets/tagtog-logo.svg" width="128" height="52" alt="TAGTOG">
     </a>
     <div class="breadcrumbs"><span>Workspace</span><span aria-hidden="true">/</span><strong>Direktori Perusahaan</strong></div>
     <div class="office"><span class="office-avatar" aria-hidden="true">KC</span><span><strong>KIM Communication</strong><small>Preview lokal</small></span></div>

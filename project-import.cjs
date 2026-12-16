@@ -74,6 +74,7 @@ function createProjectImport(options) {
   const companies = importCompanies(options.settings, options.catalog, options.profiles);
   const clock = options.clock ?? Date.now;
   const plans = new WeakMap();
+  const batches = new WeakMap();
   const { native, owned, request } = createNativeSyncClient(options, async (session, company) => {
     requireValue(await options.assertAccess(session, company) === company.companyId, 403, 'Kantor aktif berubah. Buka kembali CRM.');
   });
@@ -93,6 +94,8 @@ function createProjectImport(options) {
 
   async function readProjects(session, company, officeRead, projectId) {
     if (!officeRead) return native(session, company, 'pms', route + '/projects' + (projectId ? '/' + projectId : ''));
+    // Signed office reads bypass the personal SSO client that normally wakes PMS.
+    await options.ensureInstance?.(company.companyId, 'pms', true);
     const pms = company.apps.pms;
     return request(pms.apiUrl, '/api/tagtog/admin/crm-projects/read', {
       method: 'POST', secret: pms.connectorSecret, body: {
@@ -109,7 +112,15 @@ function createProjectImport(options) {
     const sources = rows.map(row => owned(company, 'pms', row));
     requireValue(new Set(sources.map(row => row.id)).size === sources.length, 502, 'Daftar proyek PMS berisi ID ganda.');
     const projects = sources.map(row => projectFields(row, true)).filter(Boolean);
-    return { companyId: company.companyId, projects, csrfToken: session.csrfToken };
+    // One catalog read per run. Do not choose an arbitrary project from a group of copies.
+    const key = p => JSON.stringify([p.name.trim().replace(/\s+/g, ' ').toLowerCase(), p.dateStart, p.dateEnd]);
+    const counts = new Map();
+    for (const p of projects) counts.set(key(p), (counts.get(key(p)) || 0) + 1);
+    const entries = new Map(projects.map(p => [p.id, {project: p, ambiguous: counts.get(key(p)) > 1}]));
+    const batchToken = crypto.randomBytes(32).toString('base64url');
+    batches.set(session, {company, officeRead, actorId:session.user.id, batchToken, entries, expires:clock() + 30 * 60 * 1000});
+    const invalidCount = sources.filter(row => typeof row.addOn === 'string' && row.addOn.trim() && row.addOn.trim() !== '-').length - projects.length;
+    return { companyId: company.companyId, projects, invalidCount, batchToken, csrfToken: session.csrfToken };
   }
 
   async function source(session, company, officeRead, projectId) {
@@ -157,6 +168,10 @@ function createProjectImport(options) {
     entries?.delete(input.previewToken);
     const fresh = () => requireValue(plan && plan.expires > clock(), 410, 'Pratinjau berakhir. Periksa kembali proyek PMS.');
     fresh();
+    return commit(session, plan, fresh);
+  }
+
+  async function commit(session, plan, fresh) {
     const {company, officeRead} = await context(session, plan.company.apps.crm.clientId);
     requireValue(company === plan.company && session.user.id === plan.actorId && officeRead === plan.officeRead,
       403, 'Akses impor berubah. Periksa kembali proyek PMS.');
@@ -171,7 +186,39 @@ function createProjectImport(options) {
     return { companyId: company.companyId, projectId: project.id, destination: plan.destination,
       eventId: result.eventId, action: result.action };
   }
-  return { projects, preview, apply };
+  // One independently retryable item per request. IDs select a source, never supply its data.
+  // Resolve the event type inside CRM and keep the existing manual preview API for older clients.
+  async function sync(session, input) {
+    requireValue(exact(input, ['batchToken','projectId']) && typeof input.batchToken === 'string' &&
+      positive(input.projectId), 400, 'Permintaan sinkronisasi proyek tidak valid.');
+    const batch = batches.get(session);
+    const fresh = () => requireValue(batch && batch === batches.get(session) && batch.batchToken === input.batchToken &&
+      batch.expires > clock(), 410, 'Daftar proyek sudah berubah atau kedaluwarsa. Jalankan sinkronisasi lagi.');
+    fresh();
+    const entry = batch.entries.get(input.projectId);
+    requireValue(entry, 409, 'Proyek sudah diproses atau tidak ada di daftar sinkronisasi.');
+    batch.entries.delete(input.projectId);
+    const {project, ambiguous} = entry;
+    const {company, officeRead, actorId} = batch;
+    const access = await context(session, company.apps.crm.clientId);
+    requireValue(company === access.company && session.user.id === actorId && officeRead === access.officeRead,
+      403, 'Akses impor berubah. Periksa kembali proyek PMS.');
+    const destination = 'AUTO';
+    const {eventId, action, expectedState} = await crm(session, company, project, destination);
+    if (action === 'EXISTING') return {companyId: company.companyId, projectId: project.id, destination, eventId, action};
+    requireValue(action !== 'CREATE' || !ambiguous, 409,
+      'Beberapa proyek PMS memiliki nama dan tanggal yang sama. Periksa duplikat di PMS.');
+    return commit(session, {company, officeRead, actorId, project, destination, action, expectedState, eventId}, fresh);
+  }
+  // Revalidate the full set, including dataset/secret uniqueness. Existing
+  // companies keep their object identity and any unexpired import previews.
+  function addOffice(row) {
+    const settings = {companies:[...(options.settings?.companies || []),row]};
+    const next = importCompanies(settings,options.catalog,options.profiles);
+    companies.set(row.companyId,next.get(row.companyId));
+    options.settings = settings;
+  }
+  return { projects, preview, apply, sync, addOffice };
 }
 
 module.exports = { createProjectImport };

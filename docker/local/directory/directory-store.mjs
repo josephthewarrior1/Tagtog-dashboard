@@ -17,6 +17,8 @@ export function openDirectoryStore(database, tenant, candidates) {
     db.exec(`
       CREATE INDEX IF NOT EXISTS company_source_links_by_profile
         ON company_source_links (tenant_key, directory_company_id, source_app);
+      CREATE INDEX IF NOT EXISTS directory_companies_by_name
+        ON directory_companies (tenant_key, display_name COLLATE NOCASE, directory_company_id);
       CREATE TABLE IF NOT EXISTS directory_imported_profiles (
         tenant_key TEXT NOT NULL,
         directory_company_id TEXT NOT NULL,
@@ -78,22 +80,30 @@ export function openDirectoryStore(database, tenant, candidates) {
       FROM company_source_links WHERE tenant_key = ? AND directory_company_id = ?
      ORDER BY source_app, entity_type, legacy_id
   `)
+  const pageLinks = db.prepare(`
+    SELECT directory_company_id AS id, source_app AS app, entity_type AS entity,
+           legacy_id AS legacyId, original_name AS originalName
+      FROM company_source_links
+     WHERE tenant_key = ? AND directory_company_id IN (SELECT value FROM json_each(?))
+     ORDER BY directory_company_id, source_app, entity_type, legacy_id
+  `)
   const listRows = db.prepare(`
     SELECT directory_company_id AS id, display_name AS displayName, display_name_version AS version
       FROM directory_companies WHERE tenant_key = ? ORDER BY display_name
   `)
   const countProfiles = db.prepare('SELECT count(*) AS total FROM directory_companies WHERE tenant_key = ?')
+  // Collect matching aliases once per term, not once per profile visited in name order.
+  const matchesName = `(instr(lower(c.display_name), lower(?)) > 0 OR c.directory_company_id IN (
+    SELECT directory_company_id FROM company_source_links
+     WHERE tenant_key = ? AND instr(lower(original_name), lower(?)) > 0
+  ))`
+  const nameArgs = term => [term, tenant, term]
   const filters = `
     FROM directory_companies AS c WHERE c.tenant_key = ?
-     AND (? = '' OR EXISTS (
-       SELECT 1 FROM company_source_links AS l
-        WHERE l.tenant_key = c.tenant_key AND l.directory_company_id = c.directory_company_id AND l.source_app = ?
+     AND (? = '' OR c.directory_company_id IN (
+       SELECT directory_company_id FROM company_source_links WHERE tenant_key = ? AND source_app = ?
      ))
-     AND (? = '' OR instr(lower(c.display_name), lower(?)) > 0 OR EXISTS (
-       SELECT 1 FROM company_source_links AS l
-        WHERE l.tenant_key = c.tenant_key AND l.directory_company_id = c.directory_company_id
-          AND instr(lower(l.original_name), lower(?)) > 0
-     ))
+     AND (? = '' OR ${matchesName})
   `
   const countResults = db.prepare('SELECT count(*) AS total ' + filters)
   const pageRows = db.prepare(`
@@ -122,19 +132,17 @@ export function openDirectoryStore(database, tenant, candidates) {
     INSERT INTO directory_companies (tenant_key, directory_company_id, display_name, profile_status)
     VALUES (?, ?, ?, 'pilot')
   `)
-  const searchCompanyReferences = db.prepare(`
-    SELECT c.directory_company_id AS id, c.display_name AS displayName
-      FROM directory_companies AS c
-     WHERE c.tenant_key = ? AND NOT EXISTS (
-       SELECT 1 FROM json_each(?) AS term
-        WHERE instr(lower(c.display_name), lower(term.value)) = 0 AND NOT EXISTS (
-          SELECT 1 FROM company_source_links AS l
-           WHERE l.tenant_key = c.tenant_key AND l.directory_company_id = c.directory_company_id
-             AND instr(lower(l.original_name), lower(term.value)) > 0
-        )
-     )
-     ORDER BY c.display_name COLLATE NOCASE, c.directory_company_id LIMIT ?
-  `)
+  function searchCompanyReferences(query, limit) {
+    const terms = query ? [...new Set(query.split(/\s+/))] : []
+    // Only the number of clauses varies. All search terms and tenant IDs stay bound.
+    const conditions = terms.map(() => ' AND ' + matchesName).join('')
+    return db.prepare(`
+      SELECT c.directory_company_id AS id, c.display_name AS displayName
+        FROM directory_companies AS c
+       WHERE c.tenant_key = ? ${conditions}
+       ORDER BY c.display_name COLLATE NOCASE, c.directory_company_id LIMIT ?
+    `).all(tenant, ...terms.flatMap(nameArgs), limit)
+  }
   const updateName = db.prepare(`
     UPDATE directory_companies
        SET display_name = ?, display_name_version = display_name_version + 1
@@ -148,13 +156,20 @@ export function openDirectoryStore(database, tenant, candidates) {
   const enrich = row => ({ ...row, links: getLinks.all(tenant, row.id), source: 'TAGTOG' })
 
   function browse({ query, app, page, pageSize }) {
-    const args = [tenant, app, app, query, query, query]
+    const args = [tenant, app, tenant, app, query, ...nameArgs(query)]
     const total = countProfiles.get(tenant).total
     const count = app || query ? countResults.get(...args).total : total
     const pages = Math.max(1, Math.ceil(count / pageSize))
     const currentPage = Math.min(page, pages)
     const rows = pageRows.all(...args, pageSize, (currentPage - 1) * pageSize)
-    return { rows: rows.map(enrich), total, count, pages, page: currentPage }
+    const links = new Map(rows.map(row => [row.id, []]))
+    if (rows.length) {
+      for (const { id, ...link } of pageLinks.all(tenant, JSON.stringify([...links.keys()]))) {
+        links.get(id).push(link)
+      }
+    }
+    const profiles = rows.map(row => ({ ...row, links: links.get(row.id), source: 'TAGTOG' }))
+    return { rows: profiles, total, count, pages, page: currentPage }
   }
 
   function rename(id, version, displayName) {
@@ -200,10 +215,7 @@ export function openDirectoryStore(database, tenant, candidates) {
     close: () => db.close(),
     list: () => listRows.all(tenant).map(enrich),
     browse,
-    searchCompanyReferences: (query, limit) => {
-      const terms = query ? query.split(/\s+/) : []
-      return searchCompanyReferences.all(tenant, JSON.stringify(terms), limit)
-    },
+    searchCompanyReferences,
     getProfile: id => {
       const row = getCompany.get(tenant, id)
       return row ? enrich(row) : null

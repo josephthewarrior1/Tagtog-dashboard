@@ -8,6 +8,7 @@
   const cancel = $('office-cancel');
   const back = $('office-back');
   const appFilters = $('office-app-filters');
+  const {staffAccessGrid, staffRoleLabels} = window.tagtogStaffFields;
   const menu = window.createTagtogAccountMenu(document.querySelector('.account-control'), {returnTo: '/office'});
   const pageSize = 12;
   let directory = null;
@@ -66,7 +67,7 @@
   }
 
   function canChangeStaff(user) {
-    return !user.officeAdmin && user.manageable !== false;
+    return user.id !== session.user?.id && !user.officeAdmin && user.manageable !== false;
   }
 
   function renderAccountSlots() {
@@ -266,12 +267,47 @@
     };
   }
 
+  function roleFields(snapshot) {
+    const creating = !snapshot;
+    const policy = snapshot?.packageAccess ?? {mode:'RESTRICTED', applications:[]};
+    const included = snapshot?.applications ?? directory.applications;
+    const apps = Object.keys(staffRoleLabels).filter(code => included.includes(code))
+      .map(code => ({
+        code, checked:policy.mode === 'FOLLOW_PACKAGE' || policy.applications.includes(code),
+        requireRole:true, defaultRole:creating ? directory.roleOptions[code]?.[0] : undefined,
+      }));
+    const profiles = snapshot?.profiles ?? apps.map(({code}) => ({
+      application:code, state:'missing',
+      options:(directory.roleOptions[code] || []).map(value => ({code:value, label:staffRoleLabels[code][value]})),
+    }));
+    const grid = staffAccessGrid(apps,profiles,policy);
+    return {
+      fields:[grid.view],
+      value: () => creating ? {packageAccess:grid.access(),initialRoles:grid.roles()} :
+        {...grid.access(),roleChanges:grid.changes(),expectedRevision:snapshot.revision},
+    };
+  }
+
+  function roleResult(setup, saved, userId) {
+    const issues = setup?.profiles?.filter(profile => profile.state !== 'ready') ?? [];
+    if (!issues.length && !setup?.pending) return {text:saved};
+    const details = issues.map(({application,state}) => {
+      if (state === 'review') return 'Minta Admin TAGTOG memeriksa identitas staf di ' + application + '.';
+      if (state === 'inactive') return 'Akun ' + application + ' belum aktif.';
+      if (state === 'conflict') return 'Peran ' + application + ' perlu diperiksa lagi.';
+      return 'Perubahan peran ' + application + ' belum terkonfirmasi.';
+    });
+    const done = setup.profiles.filter(p => p.state === 'ready').map(p => p.application);
+    const confirmed = done.length ? 'Peran tersimpan di ' + done.join(', ') + '.' : '';
+    return {text:['Akses staf sudah disimpan.', confirmed, ...details].filter(Boolean).join(' '),kind:'error',retryStaff:userId};
+  }
+
   function staffSetupMessage(setup, saved) {
     const profiles = setup?.profiles ?? [];
     const messages = [saved];
     for (const {application, state} of profiles) {
       if (state === 'ready') messages.push(`Staf sudah bisa masuk ke ${application}.`);
-      if (state === 'review') messages.push(`Profil lama di ${application} perlu diperiksa oleh Admin TAGTOG.`);
+      if (state === 'review') messages.push(`Admin TAGTOG perlu mengonfirmasi identitas staf di ${application}.`);
       if (state === 'role_pending' && application === 'CRM') messages.push('Staf bisa masuk ke CRM dengan perannya saat ini. Peran PIC CRM bisa diatur oleh Admin CRM.');
       if (state === 'inactive') messages.push(`Profil ${application} belum aktif.`);
       if (state === 'pending') messages.push(`Profil ${application} belum siap.`);
@@ -297,9 +333,10 @@
     help.id = 'office-password-help';
     password.input.setAttribute('aria-describedby', help.id);
     password.wrapper.append(help);
-    const access = directory.supportsPackageAccessOnCreate === true ||
-      (directory.supportsPackageAccessOnCreate===undefined && session.officeLoginPath)
-      ? applicationAccessFields({ selected: [] }) : null;
+    const chooseApps = directory.supportsPackageAccessOnCreate === true ||
+      (directory.supportsPackageAccessOnCreate===undefined && session.officeLoginPath);
+    const customRoles = chooseApps && directory.roleOptions && directory.applications.length > 0;
+    const access = !chooseApps ? null : customRoles ? roleFields() : applicationAccessFields({ selected: [] });
     open('Tambah staf', 'Buat akun', [
       element('p', 'Akun TAGTOG untuk ' + directory.company.name + '.', 'office-dialog-copy'),
       name.wrapper, email.wrapper, password.wrapper,
@@ -308,23 +345,24 @@
       if (new TextEncoder().encode(password.input.value).length > 72) {
         throw new Error('Password terlalu panjang. Coba kurangi karakter, terutama emoji atau simbol khusus.');
       }
-      const packageAccess = access?.value();
+      const selection = access?.value();
       const created = await request('/api/office/staff', 'POST', {
         fullName: name.input.value.trim(), email: email.input.value.trim(), password: password.input.value,
-        ...(packageAccess?.mode === 'RESTRICTED' && {packageAccess}),
+        ...(customRoles ? selection : selection?.mode === 'RESTRICTED' && {packageAccess:selection}),
       });
-      const text = staffSetupMessage(created.staffSetup, 'Akun staf dibuat.');
+      const result = customRoles ? roleResult(created.staffSetup,'Akun staf dibuat.',created.id) :
+        {text:staffSetupMessage(created.staffSetup, 'Akun staf dibuat.')};
       const companyId=directory.company?.id;
       return Number.isSafeInteger(companyId) && companyId>0 && created.loginPath==='/login?office='+companyId
-        ? {text,loginPath:created.loginPath} : text;
+        ? {...result,loginPath:created.loginPath} : result;
     });
   }
 
-  function manage(user) {
+  async function manage(user) {
     const identity = element('p', [user.fullName, user.email].filter(Boolean).join(' · '), 'office-dialog-copy');
     const actions = [];
     if (session.officeEmsRoleAdminEnabled === true && user.status === 'ACTIVE' && visibleAccess(user).includes('EMS')) {
-      const roles = element('a', 'Assign roles EMS', 'secondary-button office-ems-role-link');
+      const roles = element('a', 'Izin lanjutan EMS', 'secondary-button office-ems-role-link');
       roles.href = '/office/ems/admin/users?staff=' + encodeURIComponent(user.id);
       actions.push(roles);
     }
@@ -336,16 +374,40 @@
       password.addEventListener('click', () => changeStaffPassword(user));
       actions.push(password);
     }
-    const access = applicationAccessFields({
-      currentMode: user.packageAccess?.mode === 'RESTRICTED' ? 'RESTRICTED' : 'FOLLOW_PACKAGE',
-      selected: visibleAccess(user),
-    });
     const status = element('button', user.status === 'ACTIVE' ? 'Nonaktifkan akun' : 'Aktifkan akun',
       user.status === 'ACTIVE' ? 'danger-button' : 'secondary-button');
     status.type = 'button';
     status.addEventListener('click', () => confirmStatus(user));
-    open('Kelola staf', 'Simpan akses', [identity, ...access.fields, ...actions, status], async () => {
+    const tools = element('div',null,'office-member-actions');
+    tools.append(...actions,status);
+    const withRoles = directory.roleOptions && user.status === 'ACTIVE';
+    let access;
+    if (withRoles) {
+      const loading = element('p','Memuat akses dan peran…','office-dialog-copy');
+      loading.setAttribute('role','status');
+      open('Kelola staf',null,[identity,loading,tools],null);
+      try {
+        const snapshot = await request('/api/office/staff/' + user.id + '/roles');
+        if (!dialog.open || !loading.isConnected) return;
+        access = roleFields(snapshot);
+      } catch (error) {
+        if (!dialog.open || !loading.isConnected) return;
+        loading.textContent = error.message;
+        const retry = element('button','Muat ulang','secondary-button');
+        retry.type = 'button';
+        retry.addEventListener('click',() => manage(user));
+        loading.after(retry);
+        return;
+      }
+    } else {
+      access = applicationAccessFields({
+        currentMode: user.packageAccess?.mode === 'RESTRICTED' ? 'RESTRICTED' : 'FOLLOW_PACKAGE',
+        selected: visibleAccess(user),
+      });
+    }
+    open('Kelola staf', 'Simpan akses', [identity, ...access.fields, tools], async () => {
       const saved=await request(`/api/office/staff/${user.id}/package-access`, 'PUT', access.value());
+      if (withRoles) return roleResult(saved.staffSetup, 'Akses dan peran ' + (user.fullName || user.email) + ' tersimpan.',user.id);
       return staffSetupMessage(saved?.staffSetup, 'Akses aplikasi disimpan.');
     });
   }
@@ -431,29 +493,44 @@
     event.preventDefault();
     if (!submit || submitting) return;
     submitting = save.disabled = cancel.disabled = true;
+    form.setAttribute('aria-busy','true');
     back.disabled = !back.hidden;
     $('office-error').hidden = true;
     try {
       const result = await submit();
       if (result === null) return;
-      const {text,loginPath}=typeof result==='string'?{text:result}:result;
+      const {text,loginPath,kind='success'}=typeof result==='string'?{text:result}:result;
       dialog.close();
-      notify(text, 'success');
+      notify(text, kind);
       if (loginPath) {
         const message=$('office-message');
         const login=element('a','Tautan login kantor');
         login.href=loginPath;
         message.append(' ',login);
       }
-      try { await refresh(); }
-      catch { $('office-directory').hidden = true; $('office-add').disabled = true; notify(text + ' Muat ulang halaman untuk melihat daftar terbaru.', 'success'); }
+      try {
+        await refresh();
+        // Reopen the saved account with fresh revisions. Never repeat account creation.
+        const member = result?.retryStaff && directory.users.find(u => u.id === result.retryStaff);
+        if (member && member.manageable !== false && member.status === 'ACTIVE') {
+          const retry = element('button','Periksa peran lagi','secondary-button');
+          retry.type = 'button';
+          retry.addEventListener('click', () => manage(member));
+          $('office-message').append(' ', retry);
+        }
+      }
+      catch { $('office-directory').hidden = true; $('office-add').disabled = true; notify(text + ' Muat ulang halaman untuk melihat daftar terbaru.', kind); }
     } catch (error) {
       if (['OFFICE_STAFF_LIMIT_REACHED', 'PACKAGE_INACTIVE'].includes(error.code)) {
         await refresh().catch(() => {});
       }
       $('office-error').textContent = error.message;
       $('office-error').hidden = false;
+      if (save.textContent === 'Simpan akses' && [502,503,504].includes(error.status)) {
+        save.textContent = 'Coba simpan lagi';
+      }
     } finally {
+      form.removeAttribute('aria-busy');
       submitting = save.disabled = cancel.disabled = back.disabled = false;
     }
   });

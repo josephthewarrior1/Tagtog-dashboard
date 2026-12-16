@@ -11,33 +11,20 @@
 </head>
 <body>
   <main>
-    <form id="project-form">
-      <label>Proyek PMS dengan add-on
-        <select id="project" required disabled><option value="">Pilih proyek</option></select>
-      </label>
-      <label>Jenis database event di CRM
-        <select id="database" required disabled>
-          <option value="">Pilih jenis database</option>
-          <option value="COMPANY">Database Perusahaan</option>
-          <option value="PARTICIPANT">Database Peserta</option>
-        </select>
-      </label>
-      <button id="preview" type="submit" disabled>Tinjau event CRM</button>
-    </form>
-    <p id="notice" role="status" aria-live="polite">Memuat proyek PMS…</p>
-    <button id="reload" class="secondary" type="button" hidden>Muat ulang proyek</button>
-    <section id="review" aria-labelledby="review-title" hidden>
-      <h2 id="review-title" tabindex="-1">Pratinjau event CRM</h2>
-      <p id="action"></p>
-      <dl>
-        <div class="event-name"><dt>Nama event dari PMS</dt><dd id="project-name"></dd></div>
-        <div><dt>Tanggal mulai</dt><dd id="date-start"></dd></div>
-        <div><dt>Tanggal selesai</dt><dd id="date-end"></dd></div>
-        <div><dt>Add-on proyek dari PMS</dt><dd id="project-addon"></dd></div>
-        <div><dt>Jenis database</dt><dd id="database-name"></dd></div>
-      </dl>
-      <button id="apply" type="button" disabled>Konfirmasi impor</button>
-    </section>
+    <h2 id="headline" tabindex="-1">Menyiapkan sinkronisasi</h2>
+    <p id="notice" role="status" aria-live="polite">Mulai lewat tombol Sync PMS Events di CRM. Jika sudah diklik, muat ulang halaman CRM.</p>
+    <progress id="progress" aria-label="Proyek yang diperiksa" hidden></progress>
+    <dl id="totals" hidden>
+      <div><dt>Dibuat</dt><dd id="created">0</dd></div>
+      <div><dt>Diperbarui</dt><dd id="updated">0</dd></div>
+      <div><dt>Sudah ada</dt><dd id="existing">0</dd></div>
+      <div><dt>Perlu dicek</dt><dd id="issues">0</dd></div>
+    </dl>
+    <p id="next" hidden>Untuk menarik peserta, buka event CRM dan klik Pilih event EMS. Atur jenis event bila perlu, simpan sumbernya, lalu klik Preview &amp; Sync EMS.</p>
+    <details id="review" hidden>
+      <summary>Proyek yang perlu dicek</summary>
+      <ul id="errors"></ul>
+    </details>
   </main>
 </body>
 </html>

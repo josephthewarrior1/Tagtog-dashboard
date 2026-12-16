@@ -6,6 +6,8 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node server.cjs",
+    "start:local-offices": "node ops/local-office/start.cjs",
+    "backup:local-office": "node ops/local-office/backup.cjs",
     "test": "node --test test/*.test.cjs"
   }
 }

@@ -1,5 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
-  <rect x="4" y="4" width="14" height="32" rx="5" fill="#2864EF"/>
-  <rect x="23" y="4" width="13" height="14" rx="5" fill="#7CA2FF"/>
-  <rect x="23" y="23" width="13" height="13" rx="5" fill="#2864EF"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 432 288" width="432" height="288" role="img">
+  <title>TAGTOG</title>
+  <defs>
+    <linearGradient id="cap">
+      <stop stop-color="#56b5fb"/><stop offset="1" stop-color="#0348ff"/>
+    </linearGradient>
+    <linearGradient id="turn" x1="0" y1=".7" x2="1" y2=".35">
+      <stop stop-color="#55b3fc"/><stop offset="1" stop-color="#0047ff"/>
+    </linearGradient>
+    <linearGradient id="tail" x1=".2" y1="0" x2=".86" y2=".92">
+      <stop stop-color="#60b9fb"/><stop offset=".5" stop-color="#277cff"/><stop offset="1" stop-color="#0044fa"/>
+    </linearGradient>
+    <linearGradient id="loop" x1=".43" y1="0" x2=".64" y2="1">
+      <stop stop-color="#287cff"/><stop offset=".45" stop-color="#5abbfd"/><stop offset=".68" stop-color="#55b1fe"/><stop offset="1" stop-color="#2271ff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#cap)" d="M14 6h264q17 0 17 17v42q0 16-17 16H14Q1 81 1 68V19Q1 6 14 6Z"/>
+  <path fill="url(#turn)" d="M76 184C76 80 155 6 238 6h40q17 0 17 17v42q0 16-17 16h-29c-48 0-95 38-95 88Z"/>
+  <path fill="url(#tail)" d="M279 226v-81c0-22 17-40 40-40l54-2 12 36-11 32-23 1c-18 29-40 42-72 54Z"/>
+  <path fill="url(#loop)" d="M76 184C76 109 117 81 193 81h55c-49 0-94 39-94 88 0 19 5 34 12 39 16 15 89 17 123 8 27-7 44-17 62-44 9 61-13 110-80 110H145c-39 0-69-43-69-98Z"/>
+  <path fill="#58b5fc" d="M384 103h9l13 34-13 36h-9l13-36zm21 0h9l13 34-13 36h-9l13-36Z"/>
 </svg>

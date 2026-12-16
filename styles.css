@@ -17,10 +17,10 @@ main{padding:35px 36px 28px}.content-wrap{max-width:1420px;margin:0 auto}.welcom
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 
 /* Keep the original TAGTOG identity in the updated workspace. */
-.brand .brand-wordmark{display:block;width:184px;height:auto;max-width:100%}.brand .brand-symbol{display:none}.sidebar-mobile-title .sidebar-wordmark{display:block;width:148px;height:auto;flex:none}
-@media(max-width:1100px){.brand .brand-wordmark{width:166px}}
-@media(max-width:760px){.brand .brand-wordmark{width:160px}}
-@media(max-width:570px){.brand .brand-wordmark{display:none}.brand .brand-symbol{display:block;width:32px;height:25px}}
+.brand .brand-wordmark{display:block;width:148px;height:auto;max-width:100%}.brand .brand-symbol{display:none}.sidebar-mobile-title .sidebar-wordmark{display:block;width:148px;height:auto;flex:none}
+@media(max-width:1100px){.brand .brand-wordmark{width:128px}}
+@media(max-width:760px){.brand .brand-wordmark{width:128px}}
+@media(max-width:570px){.brand .brand-wordmark{display:none}.brand .brand-symbol{display:block;width:39px;height:auto}}
 
 .ems-scanner .app-visual {
   display: grid;

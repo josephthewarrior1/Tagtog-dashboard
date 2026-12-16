@@ -609,6 +609,98 @@ test('office staff routes accept a live office admin and enforce exact request b
   assert.equal((await read(directory)).status,403);
 });
 
+async function officeRoleFixture(t) {
+  const f=await fixture(t,{companyUser:true,officeStaff:true,packageAccessPolicy:true,nativePermissionOwner:'application',
+    crmEnabled:true,emsEnabled:true,nativeApplicationProfiles:['pms','crm','ems'].map(app=>({companyId:1,app}))});
+  const state=f.state;
+  state.officeAdmin=true;
+  state.supportsPackageAccessOnCreate=true;
+  state.officeApplications=['PMS','CRM','EMS'];
+  const native={PMS:'USER',CRM:'USER',EMS:'WORKSPACE_READER'};
+  const choices={PMS:['USER','MANAGER'],CRM:['USER','MANAGER'],EMS:['WORKSPACE_READER','OFFICE_EVENT_EDITOR']};
+  state.intercept=(route,opts)=>{
+    if (!route.startsWith('/api/tagtog/office/staff/3/')) return;
+    assert.equal(opts.headers.Authorization,'Bearer private-access-token');
+    const app={8182:'PMS',8186:'CRM',8189:'EMS'}[new URL(state.calls.at(-1).origin).port];
+    const input=opts.body && JSON.parse(opts.body);
+    if (opts.method==='POST') {
+      native[app]=input.initialRole;
+      return Response.json({subject:'3',active:true});
+    }
+    if (opts.method==='PUT') {
+      if (state.failApp===app) return new Response(null,{status:409});
+      native[app]=input.role;
+    }
+    return Response.json({subject:'3',state:native[app]?'ready':'missing',role:native[app],
+      version:native[app],options:choices[app].map(code=>({code,label:code}))});
+  };
+  const {cookie,session}=await f.login();
+  const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'};
+  const request=(route,method='GET',body)=>f.request('/api/office/staff'+route,{method,headers,body:body&&JSON.stringify(body)});
+  const save=(revision,roleChanges,policy={mode:'FOLLOW_PACKAGE',applications:[]})=>
+    request('/3/package-access','PUT',{...policy,expectedRevision:revision,roleChanges});
+  return {state,request,save,native};
+}
+
+test('office admins edit three staff roles in place without rewriting IAM access or using platform routes',async t=>{
+  const {state,request,save,native}=await officeRoleFixture(t);
+  const {profiles,revision}=await (await request('/3/roles')).json();
+  assert.deepEqual(profiles.map(p=>p.role),['USER','USER','WORKSPACE_READER']);
+  const next={PMS:'MANAGER',CRM:'MANAGER',EMS:'OFFICE_EVENT_EDITOR'};
+  const changes=Object.fromEntries(profiles.map(p=>[p.application,{role:next[p.application],version:p.version}]));
+  const result=await save(revision,changes);
+  assert.equal(result.status,200);
+  assert.deepEqual((await result.json()).staffSetup.profiles.map(p=>p.state),['ready','ready','ready']);
+  assert.deepEqual(native,next);
+  assert.equal((await save(revision,changes)).status,409);
+  assert.equal(state.calls.filter(c=>c.method==='PUT').length,3);
+  assert.ok(!state.calls.some(c=>c.route.includes('/admin/links/')));
+  state.failApp='CRM';
+  const partial=await save(revision,{CRM:{role:'USER',version:'MANAGER'}});
+  assert.equal((await partial.json()).staffSetup.profiles[0].state,'conflict');
+  assert.equal(native.CRM,'MANAGER');
+});
+
+test('office role editor rejects peers, self, cross-office, protected, unchecked and stale grants before writes',async t=>{
+  const {state,request,save}=await officeRoleFixture(t);
+  const {revision}=await (await request('/3/roles')).json();
+  const change={PMS:{role:'MANAGER',version:'USER'}};
+  assert.equal((await request('/1/roles')).status,403);
+  assert.equal((await request('/99/roles')).status,403);
+  assert.equal((await request('/3/roles?companyId=2')).status,400);
+  assert.equal((await save(revision,{PMS:{role:'ADMIN',version:'USER'}})).status,400);
+  assert.equal((await save(revision,change,{mode:'RESTRICTED',applications:['CRM']})).status,400);
+  state.officeApplications=['CRM','EMS'];
+  assert.equal((await save(revision,change)).status,409);
+  state.officeResponseCompanyId=2;
+  assert.equal((await save(revision,change)).status,502);
+  state.officeResponseCompanyId=1;
+  for (const extra of [{officeAdmin:true},{status:'INACTIVE'},{manageable:false},{company:{id:9}},{companyId:9}]) {
+    state.officeUsers=[{id:3,status:'ACTIVE',officeAdmin:false,...extra}];
+    assert.equal((await save(revision,change)).status,403);
+  }
+  state.officeAdmin=false;
+  assert.equal((await request('/3/roles')).status,403);
+  assert.ok(!state.calls.some(c=>c.method==='PUT'));
+});
+
+test('office staff creation provisions chosen roles after IAM grants only the requested apps',async t=>{
+  const {state,request,native}=await officeRoleFixture(t);
+  const staff={fullName:'New Staff',email:'new.staff@example.invalid',password:'local-test-staff-password',
+    packageAccess:{mode:'RESTRICTED',applications:['EMS','PMS']}};
+  native.PMS=native.EMS=null;
+  for(const initialRoles of [{PMS:'ADMIN'},{CRM:'MANAGER'},{EMS:'OFFICE_EVENT_MANAGER'}]){
+    assert.equal((await request('','POST',{...staff,initialRoles})).status,400);
+  }
+  const created=await request('','POST',{...staff,initialRoles:{PMS:'MANAGER',EMS:'OFFICE_EVENT_EDITOR'}});
+  assert.equal(created.status,201);
+  assert.deepEqual(native,{PMS:'MANAGER',CRM:'USER',EMS:'OFFICE_EVENT_EDITOR'});
+  const writes=state.calls.filter(c=>c.method==='POST' && c.route.includes('/office/staff'));
+  assert.equal(writes.length,3);
+  assert.equal(writes[0].route,'/api/office/staff');
+  assert.deepEqual(JSON.parse(writes[0].body),staff);
+});
+
 test('office staff creation sends exactly the chosen office package access in the create request',async t=>{
   const f=await fixture(t,{companyUser:true,officeStaff:true,nativePermissionOwner:'application'});
   f.state.officeAdmin=true;

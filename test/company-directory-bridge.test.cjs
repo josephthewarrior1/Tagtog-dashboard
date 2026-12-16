@@ -70,13 +70,20 @@ test('creating a profile respects aliases, active tenant, and bounded native sou
     CREATE TABLE pilot_link_decisions (
       tenant_key TEXT, directory_company_id TEXT, decision_date TEXT, status TEXT, evidence TEXT
     );
-    INSERT INTO directory_companies VALUES ('office-a','abc','Example Studio','pilot'), ('office-b','xyz','Example Studio','pilot');
+    INSERT INTO directory_companies VALUES ('office-a','abc','Example Studio','pilot'), ('office-b','abc','Example Studio','pilot');
     INSERT INTO company_source_links VALUES ('office-a','CRM','test-crm','Company','10','abc','Studio Alias',NULL,NULL),
-        ('office-b','CRM','test-crm','Company','20','xyz','Other Alias',NULL,NULL);
+        ('office-a','PMS','test-pms','Client','11','abc','Agency',NULL,NULL),
+        ('office-b','CRM','test-crm','Company','20','abc','Other Alias',NULL,NULL);
   `);
   seed.close();
   const store = openDirectoryStore(database, 'office-a', []);
   try {
+    const browse = options => store.browse({query:'', app:'', page:1, pageSize:1, ...options});
+    assert.equal(browse({query:'Other Alias'}).count, 0);
+    assert.equal(store.searchCompanyReferences('Other Alias', 5).length, 0);
+    assert.deepEqual(store.searchCompanyReferences("Example Agency alias", 5).map(row => row.id), ['abc']);
+    assert.equal(store.searchCompanyReferences("Studio '", 5).length, 0);
+    assert.deepEqual(browse({query:'alias', app:'PMS'}).rows[0].links.map(link => link.legacyId), ['10','11']);
     assert.equal(store.createCompany(' STUDIO   ALIAS ').matches[0].id, 'abc');
     const created = store.createCompany('Other Alias');
     assert.equal(created.status, 'created');
@@ -84,6 +91,13 @@ test('creating a profile respects aliases, active tenant, and bounded native sou
     assert.equal(store.createCompany('other alias').matches[0].id, created.id);
     assert.deepEqual(store.findSourceIds('CRM', 'test-crm', 'Company', ['example', 'alias'], 1), ['10']);
     assert.deepEqual(store.findSourceIds('CRM', 'test-crm', 'Company', ['other'], 1), []);
+    assert.equal(browse({page:4}).page, 2);
+    assert.deepEqual(browse({page:2}).rows[0].links, []);
+    assert.equal(browse({app:'CRM'}).count, 1);
+    assert.equal(store.rename(created.id, 0, 'alpha'), 'saved');
+    assert.equal(browse({}).rows[0].id, created.id);
+    assert.deepEqual(store.searchCompanyReferences('', 1).map(row => row.id), [created.id]);
+    assert.deepEqual(browse({page:2}).rows[0].links.map(link => link.app), ['CRM','PMS']);
   } finally {
     store.close();
     fs.rmSync(fixture, {recursive: true, force: true});

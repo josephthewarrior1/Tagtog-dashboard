@@ -1,5 +1,15 @@
 # Running the TAGTOG portal
 
+## Office staff roles
+
+With `nativePermissionOwner` set to `application` and `packageAccessPolicy` enabled, an office admin can open **Pengguna Kantor → Kelola** to change access and staff roles together. The same fields appear on **Tambah staf** when IAM supports choosing apps at creation. The Portal resolves app backends from the signed-in office's catalog and uses the caller's own IAM token. Configure `nativeApplicationProfiles` for launch-only entries.
+
+Use compatible PMS, CRM and EMS clone builds exposing `GET` and `PUT /api/tagtog/office/staff/{subject}/role` and `POST /api/tagtog/office/staff/{subject}/provision`. Reads may precede an app grant. Writes require active app access, an eligible staff account and a matching office. The application determines assignable roles. Admin and protected profiles remain outside this flow.
+
+The Portal checks the staff roster and current roles again before saving. IAM grants and native role writes are separate operations. For a partial save, reopen **Kelola**, check the reported application and retry that role. Avoid creating the staff account again.
+
+## Configuration
+
 Run the Node server with the already provisioned IAM, CRM, PMS, and EMS services. The portal uses its configured IAM catalog to decide which applications each account and company package can open.
 
 Copy the following structure to a private JSON file outside the repository. Replace the example addresses and company ID with the values assigned in your installation. Use the exact frontend origins, client IDs and callback URLs registered in IAM.
@@ -59,9 +69,11 @@ For local deployments where multiple offices use the same native backend and dat
 
 Manual sync can be enabled for selected pilot offices through `portal.sharedOfficeSync` in the private configuration. Set its `owner` to `tagtog-data-sync-20261104`, specify a private writable `stateDirectory` for job history, and add one `companies` entry per enabled office. Each entry has a numeric `companyId` and an `apps` object keyed by `pms`, `ems` and `crm`. Each app supplies its registered `clientId`, `secret`, `callbackUri`, `frontendUrl`, `apiUrl` and the office-specific `datasetId` from its native database. EMS and CRM each require their own `connectorSecret` per office. Keep these credentials outside Git. Members with access to all three products can start this workflow from the portal integration page at `/integrations`.
 
-### Import a PMS project into a CRM event on a local clone
+### Sync PMS projects to CRM on a local clone
 
-Set the project's **Add-on** field in PMS and save the project. Open **CRM → Events → Sync PMS Events**, select a project, and choose the CRM destination (**Company** or **Participant**). The picker shows accessible projects with an add-on and importable names and dates. Review the project name, dates and add-on, then confirm. CRM records the package in the event notes and uses the source dataset and project ID to find the same event on a later import.
+Save the **Add-on** in PMS. Clicking **CRM → Events → Sync PMS Events** starts one run for all accessible projects with an Add-on. Keep the dialog open until the counts appear. The counts refer to projects examined. Several legacy copies may already correspond to a single event. CRM keeps existing event types and reports ambiguous matches for review. Check the names, dates and Add-ons in PMS if an entry needs review. Rerunning the sync checks previous results before creating or updating anything.
+
+This action only syncs event details. To import participants, open the CRM event, click **Pilih event EMS** and select a source. Set the event type if empty and save. Use **Preview & Sync EMS** to preview participants and confirm. For rollout, use a CRM API supporting the signed `AUTO` import mode, the Portal batch endpoint and the matching CRM web dialog together. A direct visit to the embedded page never starts an import.
 
 Use PMS and CRM builds that expose `/api/integrations/tagtog/project-import`. Add `projectImport` under `portal` in the private configuration loaded at startup. Each enrolled office has its own native dataset UUIDs and CRM signing key. Replace every placeholder in this example with the values from the local office's native configuration.
 
