@@ -137,13 +137,13 @@ function officeLookup(request, clients) {
   if (request.method !== 'GET') throw new RequestError(405, 'GET');
   const field = 'x-tagtog-office-staff';
   const scope = request.headersDistinct[field]?.length === 1 &&
-    /^([1-9]\d{0,18})\/([1-9]\d{0,18})$/.exec(request.headers[field]);
+    /^([1-9]\d{0,18})\/([1-9]\d{0,18}|roles)$/.exec(request.headers[field]);
   if (!scope || request.headers['transfer-encoding'] ||
       (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) {
     throw new RequestError(400);
   }
   const [, companyId, subject] = scope;
-  if (!positive(Number(companyId)) || !positive(Number(subject))) throw new RequestError(400);
+  if (!positive(Number(companyId)) || (subject !== 'roles' && !positive(Number(subject)))) throw new RequestError(400);
   if (request.headersDistinct.authorization?.length !== 1) throw new RequestError(401);
   const authorization = request.headers.authorization;
   const claims = portalClaims(authorization, issuer => [...clients.values()].some(client =>
@@ -172,6 +172,8 @@ function officeResult(data, expected) {
   if (!Array.isArray(data.applications) || !data.applications.includes('EMS') || !Array.isArray(data.users)) {
     throw new RequestError(403);
   }
+  // New staff don't have an identity yet. Project only the package for the role picker.
+  if (expected.subject === 'roles') return {company, applications:['EMS'], users:[]};
   const matches = data.users.filter(user => user?.id === Number(expected.subject));
   const user = matches[0], policy = user?.packageAccess;
   if (matches.length !== 1 || !human(user) || user.officeAdmin !== false || user.manageable === false ||

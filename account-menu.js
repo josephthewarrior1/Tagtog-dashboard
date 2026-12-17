@@ -27,7 +27,7 @@
   const portalRole = session => session.isAdmin ? 'Super Admin TAGTOG'
     : session.isTagtogAdmin ? 'Admin TAGTOG'
     : session.officeAdmin || session.user.officeAdmin ? 'Admin Kantor' : '';
-  const logoutLabel = session => session.hasWorkspaceApplications === false ? 'Keluar dari TAGTOG' : 'Keluar dari semua aplikasi';
+  const logoutLabel = session => session.browserLogout ? 'Keluar' : session.hasWorkspaceApplications === false ? 'Keluar dari TAGTOG' : 'Keluar dari semua aplikasi';
   const sameSession = (before, after) => before?.user?.id === after?.user?.id
     && before?.user?.email === after?.user?.email && before?.csrfToken === after?.csrfToken;
   const profileKey = session => JSON.stringify([
@@ -141,11 +141,14 @@
 
     function confirmLogout() {
       const current = session;
-      const notice = current.hasWorkspaceApplications === false ? 'Sesi TAGTOG ini akan berakhir.'
+      const notice = current.browserLogout
+        ? 'Kamu akan keluar dari TAGTOG dan aplikasi yang dibuka lewat sesi ini. Perangkat lain tetap masuk.'
+        : current.hasWorkspaceApplications === false ? 'Sesi TAGTOG ini akan berakhir.'
         : 'Sesi TAGTOG dan aplikasi yang terhubung akan berakhir.';
       openDialog('logout', `
         <h2 id="account-dialog-title">${logoutLabel(current)}?</h2>
-        <p class="account-logout-copy">${notice}</p>
+        <p class="account-logout-copy" aria-live="polite">${notice}</p>
+        ${current.browserLogout ? '<label class="logout-all-devices"><input type="checkbox" data-all-devices> Keluar juga dari semua perangkat lain</label>' : ''}
         <p class="account-logout-error" role="alert" hidden></p>
         <div class="account-logout-actions">
           <button class="secondary-button" type="button" data-autofocus>Batal</button>
@@ -154,12 +157,20 @@
       content.querySelector('[data-autofocus]').addEventListener('click', () => dialog.close());
       const submit = content.querySelector('.primary-button');
       const errorMessage = content.querySelector('[role="alert"]');
+      const allDevices = current.browserLogout ? content.querySelector('[data-all-devices]') : null;
+      allDevices?.addEventListener('change', () => {
+        content.querySelector('.account-logout-copy').textContent = allDevices.checked
+          ? 'Kamu akan keluar dari TAGTOG dan aplikasi yang terhubung di semua perangkat.' : notice;
+        submit.textContent = allDevices.checked ? 'Keluar di semua perangkat' : 'Keluar';
+      });
       submit.addEventListener('click', async () => {
         if (!sameSession(current, session)) { dialog.close(); return; }
         submit.disabled = true;
         errorMessage.hidden = true;
         try {
-          const response = await fetch('/api/auth/logout', {
+          if (allDevices) allDevices.disabled = true;
+          const here = allDevices && !allDevices.checked;
+          const response = await fetch(here ? '/api/auth/logout-browser' : '/api/auth/logout', {
             method: 'POST',
             headers: {'Content-Type': 'application/json', 'X-CSRF-Token': current.csrfToken},
             body: '{}',
@@ -170,6 +181,7 @@
         } catch (error) {
           errorMessage.textContent = error.message;
           errorMessage.hidden = false;
+          if (allDevices) allDevices.disabled = false;
           submit.disabled = false;
         }
       });

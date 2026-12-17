@@ -258,6 +258,11 @@ test('private bridge enforces mTLS and only forwards intended clone SSO requests
   const actor = await request(http,officeRelay,'/api/me',owner);
   assert.equal(actor.status,200);
   assert.deepEqual(JSON.parse(actor.body).data,{id:78,status:'ACTIVE',officeAdmin:true,company:{id:1,status:'ACTIVE'}});
+  const catalog = {method:'GET',headers:{Authorization:officeAuth, 'X-Tagtog-Office-Staff':'1/roles'}};
+  assert.deepEqual(JSON.parse((await request(http,officeRelay,'/api/me',catalog)).body).data,
+    {id:78,status:'ACTIVE',officeAdmin:true,company:{id:1,status:'ACTIVE'}});
+  assert.deepEqual(JSON.parse((await request(http,officeRelay,'/api/office/staff',catalog)).body).data,
+    {company:{id:1},applications:['EMS'],users:[]});
   const selected = await request(http,officeRelay,'/api/office/staff',owner);
   assert.equal(selected.status,200);
   assert.equal(selected.headers['cache-control'],'no-store');

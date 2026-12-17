@@ -85,6 +85,7 @@ function sessionData(id, session, issuers) {
     if (!positiveInteger(session[field])) throw new Error('Invalid persistent Portal session subject');
     data[field] = session[field];
   }
+  if (session.browserLogout === true) data.browserLogout = true;
   if (typeof session.passwordAuthenticated === 'boolean') data.passwordAuthenticated = session.passwordAuthenticated;
   return data;
 }

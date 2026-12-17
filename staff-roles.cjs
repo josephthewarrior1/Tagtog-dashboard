@@ -8,6 +8,13 @@ const validCode = code => typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.t
 const validVersion = value => typeof value === 'string' && value.length > 0 && value.length <= 256;
 const editable = state => state === 'ready' || state === 'missing';
 
+function validRoleOptions(options, application) {
+  return Array.isArray(options) && options.length <= 200 &&
+    options.every(item => validCode(item?.code) && typeof item.label === 'string' &&
+      item.label.trim() && item.label.length <= (application === 'EMS' ? 160 : 150)) &&
+    new Set(options.map(item => item.code)).size === options.length;
+}
+
 function createStaffRoles({backends, authorize, ensureReady, request, provision, makeError,
     rolePath = id => '/api/tagtog/admin/links/' + id + '/role'}) {
   function targets(session, companyId, userId) {
@@ -27,13 +34,13 @@ function createStaffRoles({backends, authorize, ensureReady, request, provision,
     if (result?.subject !== String(userId) || (result.companyId != null && result.companyId !== companyId) ||
         !['ready', 'missing', 'inactive', 'conflict'].includes(state) ||
         (role != null && !validCode(role)) || (state === 'missing' && role != null) ||
-        (state === 'ready' && !validVersion(version)) || !Array.isArray(options) || options.length > 200 ||
-        options.some(item => !validCode(item?.code) || typeof item.label !== 'string' || !item.label.trim() || item.label.length > 150) ||
-        new Set(options.map(item => item.code)).size !== options.length) {
+        (state === 'ready' && !validVersion(version)) || !validRoleOptions(options, application)) {
       throw makeError(502, 'Peran ' + application + ' belum bisa dibaca.');
     }
     return {application, state, role: role ?? null, version: state === 'ready' ? version : null,
-      options: editable(state) ? options.map(({code,label}) => ({code,label})) : []};
+      options: editable(state) ? options.map(({code,label,eventsView,fullOfficeAccess}) => ({code,label,
+        ...(application === 'EMS' && typeof eventsView === 'boolean' ? {eventsView} : {}),
+        ...(application === 'EMS' && code === 'SUPER_ADMIN' && fullOfficeAccess === true ? {fullOfficeAccess:true} : {})})) : []};
   }
 
   async function list(session, companyId, userId, included = applications) {
@@ -79,6 +86,7 @@ function createStaffRoles({backends, authorize, ensureReady, request, provision,
           const saved = await call(session, companyId, userId, app, base, update);
           return {application: app, state: saved.state === 'ready' && saved.role === item.role ? 'ready' : 'role_pending'};
         } catch (error) {
+          if (error.code === 'LAST_OFFICE_APP_ADMIN') return {application:app,state:'last_admin'};
           return {application: app, state: [403,409,422].includes(error.status) ? 'conflict' : 'pending'};
         }
       };
@@ -87,4 +95,4 @@ function createStaffRoles({backends, authorize, ensureReady, request, provision,
   }
   return {list, prepare};
 }
-module.exports = {createStaffRoles};
+module.exports = {createStaffRoles, validRoleOptions};

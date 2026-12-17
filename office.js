@@ -267,18 +267,20 @@
     };
   }
 
-  function roleFields(snapshot) {
+  function roleFields(snapshot, emsOptions) {
     const creating = !snapshot;
     const policy = snapshot?.packageAccess ?? {mode:'RESTRICTED', applications:[]};
     const included = snapshot?.applications ?? directory.applications;
     const apps = Object.keys(staffRoleLabels).filter(code => included.includes(code))
       .map(code => ({
         code, checked:policy.mode === 'FOLLOW_PACKAGE' || policy.applications.includes(code),
-        requireRole:true, defaultRole:creating ? directory.roleOptions[code]?.[0] : undefined,
+        requireRole:true, defaultRole:creating ?
+          (code === 'EMS' && directory.loadEmsRoles ? 'WORKSPACE_READER' : directory.roleOptions[code]?.[0]) : undefined,
       }));
     const profiles = snapshot?.profiles ?? apps.map(({code}) => ({
-      application:code, state:'missing',
-      options:(directory.roleOptions[code] || []).map(value => ({code:value, label:staffRoleLabels[code][value]})),
+      application:code, state:code === 'EMS' && directory.loadEmsRoles && !emsOptions ? 'unavailable' : 'missing',
+      options:code === 'EMS' && emsOptions ? emsOptions :
+        (directory.roleOptions[code] || []).map(value => ({code:value, label:staffRoleLabels[code][value]})),
     }));
     const grid = staffAccessGrid(apps,profiles,policy);
     return {
@@ -294,12 +296,13 @@
     const details = issues.map(({application,state}) => {
       if (state === 'review') return 'Minta Admin TAGTOG memeriksa identitas staf di ' + application + '.';
       if (state === 'inactive') return 'Akun ' + application + ' belum aktif.';
-      if (state === 'conflict') return 'Peran ' + application + ' perlu diperiksa lagi.';
+      if (state === 'last_admin') return 'Peran ' + application + ' tetap sama. Tetapkan admin ' + application + ' lain di kantor ini terlebih dahulu.';
+      if (state === 'conflict') return 'Peran ' + application + ' belum tersimpan. Buka kembali untuk memeriksa peran terbaru.';
       return 'Perubahan peran ' + application + ' belum terkonfirmasi.';
     });
     const done = setup.profiles.filter(p => p.state === 'ready').map(p => p.application);
     const confirmed = done.length ? 'Peran tersimpan di ' + done.join(', ') + '.' : '';
-    return {text:['Akses staf sudah disimpan.', confirmed, ...details].filter(Boolean).join(' '),kind:'error',retryStaff:userId};
+    return {text:[saved === 'Akun staf dibuat.' ? saved : '', confirmed, ...details].filter(Boolean).join(' '),kind:'error',retryStaff:userId};
   }
 
   function staffSetupMessage(setup, saved) {
@@ -322,7 +325,7 @@
     return messages.join(' ');
   }
 
-  function create() {
+  async function create() {
     const name = field('Nama lengkap', 'fullName', 'text', 'name');
     name.input.maxLength = 160;
     const email = field('Email kantor', 'email', 'email', 'off');
@@ -336,7 +339,17 @@
     const chooseApps = directory.supportsPackageAccessOnCreate === true ||
       (directory.supportsPackageAccessOnCreate===undefined && session.officeLoginPath);
     const customRoles = chooseApps && directory.roleOptions && directory.applications.length > 0;
-    const access = !chooseApps ? null : customRoles ? roleFields() : applicationAccessFields({ selected: [] });
+    let emsOptions;
+    if (customRoles && directory.loadEmsRoles) {
+      const loading = element('p','Memuat peran aplikasi…','office-dialog-copy');
+      loading.setAttribute('role','status');
+      open('Tambah staf',null,[loading],null);
+      try {
+        emsOptions = (await request('/api/office/staff/role-options')).options;
+      } catch { /* Keep the other apps usable. EMS shows its own unavailable state. */ }
+      if (!dialog.open || !loading.isConnected) return;
+    }
+    const access = !chooseApps ? null : customRoles ? roleFields(null,emsOptions) : applicationAccessFields({ selected: [] });
     open('Tambah staf', 'Buat akun', [
       element('p', 'Akun TAGTOG untuk ' + directory.company.name + '.', 'office-dialog-copy'),
       name.wrapper, email.wrapper, password.wrapper,

@@ -459,7 +459,9 @@ html:has(.account-dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .account-dialog .account-logout-copy,
 .account-dialog .account-logout-error { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .account-dialog .account-logout-error { color: #a12d41; }
-.account-logout-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 20px; }
+.account-dialog .logout-all-devices { display: flex; align-items: center; gap: 9px; cursor: pointer; min-height: 40px; line-height: 1.45; }
+.account-dialog .logout-all-devices input { margin: 0; flex: 0 0 auto; width: 18px; height: 18px; accent-color: #225be8; }
+.account-logout-actions { flex-wrap: wrap; display: flex; justify-content: flex-end; gap: 9px; margin-top: 20px; }
 
 .account-dialog.account-profile-dialog {
   width: min(524px, calc(100vw - 28px));

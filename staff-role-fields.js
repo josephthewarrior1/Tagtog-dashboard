@@ -27,7 +27,8 @@
   const staffRoleLabels = {
     PMS: { USER: 'User PMS', MANAGER: 'Manager PMS', ADMIN: 'Admin PMS' },
     CRM: { MANAGER: 'PIC kantor', USER: 'User klien', ADMIN: 'Admin CRM' },
-    EMS: { WORKSPACE_READER: 'Pembaca EMS', OFFICE_EVENT_READER: 'Pembaca event', OFFICE_EVENT_EDITOR: 'Editor event' },
+    EMS: { WORKSPACE_READER: 'Pembaca EMS', OFFICE_EVENT_READER: 'Pembaca event', OFFICE_EVENT_EDITOR: 'Editor event',
+      OFFICE_EVENT_MANAGER: 'Pengelola event', SCANNER: 'Petugas scan', SUPER_ADMIN: 'Super Admin EMS' },
   };
   const roleLabel = (code, role) => staffRoleLabels[code]?.[role] ||
     ({ OFFICE_EVENT_MANAGER: 'Pengelola event', SCANNER: 'Petugas scan', SUPER_ADMIN: 'Super Admin', ADMIN: 'Admin EMS' }[role]) ||
@@ -57,7 +58,7 @@
           ? element('option', {value: '', disabled: true}, rawRole ? roleLabel(code,rawRole) : 'Pilih peran') : null,
         options.map(({code: value, label}) => element('option', { value, selected: value === rawRole },
           staffRoleLabels[code]?.[value] || label)));
-      if (!hasCurrent) select.value = app.defaultRole || '';
+      if (!hasCurrent) select.value = !rawRole && options.some(item => item.code === app.defaultRole) ? app.defaultRole : '';
       const status = element('span', { class: 'staff-role-current' });
       const row = element('div', { class: 'staff-role-row' }, choice.view,
         element('div', { class: 'staff-role-picker' }, select, status), message);
@@ -66,16 +67,39 @@
         const checked = choice.input.checked;
         select.disabled = select.hidden = !checked || !editable;
         status.hidden = !select.hidden;
-        status.textContent = checked ? (roleLabel(code, rawRole) || 'Belum tersedia') : 'Tanpa akses';
+        status.textContent = checked ? (roleLabel(code, rawRole) || (profile?.state === 'unavailable' ? 'Gagal memuat peran' : 'Perlu diperiksa')) : 'Tanpa akses';
         row.classList.toggle('is-selected', checked);
         const issue = reviews.get(code);
         const detail = app.reason || ({
           inactive: 'Akun di ' + code + ' tidak aktif.',
-          conflict: 'Peran ini dilindungi. Periksa izin di ' + code + '.',
+          conflict: rawRole ? 'Peran ini hanya bisa diubah lewat pengaturan ' + code + '.'
+            : 'Periksa akun dan kombinasi peran staf di ' + code + ' sebelum mengubah akses.',
           unavailable: 'Peran belum bisa dimuat. Buka kembali pengaturan ini.',
         }[profile?.state]) || (!editable && !app.blocked ? 'Belum ada peran yang bisa dipilih di kantor ini.' : '');
         message.replaceChildren();
+        const admin = code === 'EMS' && select.value === 'SUPER_ADMIN'
+          ? options.find(item => item.code === 'SUPER_ADMIN') : undefined;
+        const eventsView = admin?.eventsView;
+        row.classList.toggle('needs-event-access', eventsView === false && checked && editable && !detail && !issue);
         if (detail && (checked || choice.input.disabled)) message.append(detail);
+        if (!detail && checked && editable && !issue) {
+          const note = ({
+            PMS: {ADMIN:'Bisa mengelola proyek dan pengguna PMS kantor ini.'},
+            CRM: {ADMIN:'Bisa mengelola event, data, dan pengguna CRM kantor ini.'},
+            EMS: {
+              SUPER_ADMIN:admin?.fullOfficeAccess
+                ? eventsView === false
+                  ? 'Menu Acara tidak aktif. Periksa sistem acara di Registri EMS kantor ini.'
+                  : 'Otomatis bisa mengelola semua fitur EMS dan scan QR di seluruh titik acara internal kantor ini.'
+                : eventsView === false
+                  ? 'Belum bisa melihat acara. Periksa izin peran Super Admin di EMS.'
+                  : 'Bisa mengelola pengguna dan peran EMS kantor ini. Akses acara mengikuti izin di EMS.',
+              SCANNER:'Hanya untuk pemindaian. Atur penugasan titik scan di EMS.',
+              WORKSPACE_READER:'Bisa melihat daftar event tanpa mengubahnya.',
+            },
+          })[code]?.[select.value];
+          if (note) message.append(note);
+        }
         if (checked && issue?.state === 'review') {
           message.append('Konfirmasi bahwa email di ' + code + ' milik staf ini. ',
             button('Konfirmasi identitas', event => confirmIdentity(issue, event.currentTarget), 'text-button'));
@@ -89,6 +113,7 @@
       };
       const reviewed = reviews.get(code);
       if (reviewed?.state === 'confirmed' && options.some(item => item.code === reviewed.role)) select.value = reviewed.role;
+      select.addEventListener('change', update);
       choice.input.addEventListener('change', () => { follow = false; update(); updatePolicy(); });
       update();
       return { app, choice, select, profile, update };

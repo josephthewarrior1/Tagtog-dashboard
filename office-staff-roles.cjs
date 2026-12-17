@@ -1,13 +1,18 @@
 'use strict';
 
 const {createHash} = require('node:crypto');
-const {createStaffRoles} = require('./staff-roles.cjs');
+const {createStaffRoles, validRoleOptions} = require('./staff-roles.cjs');
 
-// Office admins delegate staff roles only. Each service also checks its own catalog and IAM scope.
-const roles = {
+// Keep the legacy contract when the coordinated application release is disabled.
+const basicRoles = {
   PMS: ['USER', 'MANAGER'],
   CRM: ['MANAGER', 'USER'],
   EMS: ['WORKSPACE_READER', 'OFFICE_EVENT_READER', 'OFFICE_EVENT_EDITOR'],
+};
+const officeRoles = {
+  PMS: [...basicRoles.PMS, 'ADMIN'],
+  CRM: [...basicRoles.CRM, 'ADMIN'],
+  EMS: [], // Loaded from the office catalog only when the form opens.
 };
 const same = (a,b) => Array.isArray(a) && Array.isArray(b) &&
   JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
@@ -15,7 +20,12 @@ const samePolicy = (a,b) => a?.mode === b?.mode && same(a?.applications,b?.appli
 const revision = (companyId,id,apps,access) => createHash('sha256')
   .update(JSON.stringify([companyId,id,[...apps].sort(),access.mode,[...access.applications].sort()])).digest('hex');
 
-function createOfficeStaffRoles({backends,authorize,ensureReady,request,makeError,readDirectory}) {
+function createOfficeStaffRoles({backends,authorize,ensureReady,request,makeError,readDirectory,officeAppAdmins=false}) {
+  const roles = officeAppAdmins ? officeRoles : basicRoles;
+  // EMS can also return roles created by this office. service.prepare always re-reads
+  // the target's native catalog and its revision before making any access change.
+  const fromCatalog = (app, role) => officeAppAdmins && app === 'EMS' &&
+    typeof role === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(role);
   const service = createStaffRoles({
     backends, authorize, ensureReady, request, makeError,
     rolePath: id => '/api/tagtog/office/staff/' + id + '/role',
@@ -36,6 +46,23 @@ function createOfficeStaffRoles({backends,authorize,ensureReady,request,makeErro
     const apps = [...backends.keys()].filter(app => app.companyId === companyId).map(app => app.id.toUpperCase());
     return Object.fromEntries(Object.entries(roles).filter(([code]) => apps.includes(code)));
   }
+  async function emsOptions(session,companyId) {
+    if (!officeAppAdmins || !authorize(session) || session.user.company?.id !== companyId) {
+      throw makeError(403,'Pengaturan peran EMS tidak tersedia.');
+    }
+    const entry = [...backends].find(([app]) => app.companyId === companyId && app.id === 'ems');
+    if (!entry) throw makeError(403,'EMS tidak tersedia untuk kantor ini.');
+    await ensureReady(companyId,'ems',true);
+    const data = await request(entry[1].baseUrl,'/api/tagtog/office/staff/role-options',
+      {method:'GET',token:session.accessToken,timeoutMs:7000});
+    if (data?.companyId !== companyId || !validRoleOptions(data.options,'EMS') ||
+        data.options.some(item => !fromCatalog('EMS',item.code))) {
+      throw makeError(502,'Peran EMS belum bisa dimuat. Coba lagi.');
+    }
+    return data.options.map(({code,label,eventsView,fullOfficeAccess})=>({code,label,
+      ...(typeof eventsView==='boolean' ? {eventsView} : {}),
+      ...(code==='SUPER_ADMIN' && fullOfficeAccess===true ? {fullOfficeAccess:true} : {})}));
+  }
   function selectedApps(directory,policy) {
     const selected = policy.mode === 'FOLLOW_PACKAGE' ? directory.applications : policy.applications;
     if (selected.some(code => !directory.applications.includes(code))) {
@@ -48,7 +75,7 @@ function createOfficeStaffRoles({backends,authorize,ensureReady,request,makeErro
     if (!authorize(session) || !Object.keys(allowed).length) throw makeError(403,'Pengaturan peran tidak tersedia.');
     if (!values || typeof values !== 'object' || Array.isArray(values) ||
         Object.entries(values).some(([code,entry]) => !selected.includes(code) ||
-          !allowed[code]?.includes(initial ? entry : entry?.role))) {
+          !(allowed[code]?.includes(initial ? entry : entry?.role) || allowed[code] && fromCatalog(code,initial ? entry : entry?.role)))) {
       throw makeError(400,'Pilih peran staf yang tersedia untuk aplikasi yang dicentang.');
     }
   }
@@ -75,7 +102,8 @@ function createOfficeStaffRoles({backends,authorize,ensureReady,request,makeErro
     const {directory,member,revision} = await scope(session,companyId,id);
     const {profiles} = await service.list(session,companyId,id,directory.applications);
     for (const profile of profiles) {
-      profile.options = profile.options.filter(option => roles[profile.application].includes(option.code));
+      profile.options = profile.options.filter(option => roles[profile.application].includes(option.code) ||
+        fromCatalog(profile.application, option.code));
     }
     return {applications:directory.applications,packageAccess:member.packageAccess,revision,profiles};
   }
@@ -89,9 +117,16 @@ function createOfficeStaffRoles({backends,authorize,ensureReady,request,makeErro
     const save = await service.prepare(session,companyId,id,changes,selected);
     return {unchanged:samePolicy(current.member.packageAccess,policy), member:current.member, save};
   }
-  function checkInitial(session,companyId,directory,policy,values) {
+  async function checkInitial(session,companyId,directory,policy,values) {
     const selected = selectedApps(directory,policy);
     checkChanges(session,companyId,selected,values,true);
+    if (officeAppAdmins && selected.some(code => !Object.hasOwn(values,code))) {
+      throw makeError(400,'Pilih peran untuk setiap aplikasi yang dicentang.');
+    }
+    if (officeAppAdmins && selected.includes('EMS') &&
+        !(await emsOptions(session,companyId)).some(option => option.code === values.EMS)) {
+      throw makeError(409,'Pilihan peran EMS sudah berubah. Buka kembali Tambah staf.');
+    }
   }
   async function setupNew(session,companyId,id,initialRoles) {
     // IAM has already created the staff member. Never repeat creation after a partial app failure.
@@ -105,6 +140,6 @@ function createOfficeStaffRoles({backends,authorize,ensureReady,request,makeErro
     }));
     return {profiles};
   }
-  return {read,prepare,options,checkInitial,setupNew,samePolicy};
+  return {read,prepare,options,checkInitial,setupNew,samePolicy,emsOptions,officeAppAdmins};
 }
 module.exports = {createOfficeStaffRoles};

@@ -785,6 +785,7 @@ dialog.package-dialog[open] {
 .staff-role-detail, .staff-access-note, .staff-policy { color: #506586; font-size: 12px; line-height: 1.55; }
 .staff-role-detail { grid-column: 1/-1; overflow-wrap: anywhere; }
 .staff-role-detail:not(:empty) { margin-top: 6px; }
+.staff-role-row.needs-event-access .staff-role-detail { background: #fff7e1; color: #774407; border-radius: 7px; padding: 8px 10px; }
 .staff-access-note { margin: 12px 0 0; }
 .staff-policy:not(:empty) { margin-top: 6px; }
 .staff-policy .text-button { padding-inline: 0; }

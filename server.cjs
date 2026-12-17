@@ -406,6 +406,11 @@ function createPortalServer(options={}) {
     makeError:(status,message,code)=>new HttpError(status,message,code)
   }):null;
   const hasWorkspaceApplications=config.applicationCatalog.length>0 || !!localRunner;
+  const browserLogoutEnabled = config.browserLogout ?? (process.env.TAGTOG_BROWSER_LOGOUT === 'true');
+  // Only newly issued Portal sessions can identify all the SSO grants they issued.
+  // Do not accept a client-supplied session ID or forward the Portal cookie to IAM.
+  const scopedLogout = session => session.browserLogout === true && session.issuer === routing.modern;
+  const loginGroup = session => crypto.createHash('sha256').update('tagtog:portal-login:v1:').update(session.id).digest('hex');
   const delegatedEmsStaff=(session,companyId)=>iam(session,'/api/tagtog-admin/companies/'+companyId+'/ems-staff');
   const packageProvisioning = applicationOwnedPermissions && packageAccessPolicy;
   const roleBackends = new Map(nativeProfiles);
@@ -566,6 +571,11 @@ function createPortalServer(options={}) {
       if (response.status===409 && payload?.error?.code==='PACKAGE_INACTIVE') {
         throw new HttpError(409,'Paket kantor harus aktif untuk menambah atau mengaktifkan staf.','PACKAGE_INACTIVE');
       }
+      if (method === 'PUT' && response.status === 409 &&
+          /^\/api\/tagtog\/office\/staff\/[1-9]\d*\/role$/.test(endpoint) &&
+          ['CRM_LAST_ADMIN','PMS_MANAGEMENT_LAST_ADMIN','EMS_LAST_OFFICE_ADMIN'].includes(payload?.error?.code ?? payload?.error)) {
+        throw new HttpError(409,'Tetapkan admin lain sebelum mengganti peran ini.','LAST_OFFICE_APP_ADMIN');
+      }
       const conflict=endpoint==='/api/companies/with-owner'?'Kode kantor atau email owner sudah digunakan. Periksa akun dan kantor yang ada.'
         :/^\/api\/(?:tagtog-admin\/)?companies\/[1-9]\d*\/package$/.test(endpoint)?'Paket sudah diubah admin lain. Muat ulang paket sebelum menyimpan.'
         :endpoint==='/api/platform-admins'?'Email admin sudah terdaftar. Periksa daftar akun.'
@@ -684,6 +694,17 @@ function createPortalServer(options={}) {
   }
   async function iam(session,endpoint,options={}) {
     if(serviceAuth.isServiceSession(session)){if(endpoint!=='/api/sso/authorize'||options.method!=='POST')throw new BackgroundError(403,'Worker hanya dapat meminta akses penghubung data.');return serviceAuth.authorize(session,options.body);}
+    if (endpoint === '/api/sso/authorize' && scopedLogout(session)) {
+      if (session.signingOut) throw new HttpError(401, 'Sesi TAGTOG berakhir.');
+      options = {...options, body:{...options.body,portalLoginGroup:loginGroup(session)}};
+      const pending = session.authorizing ??= new Set();
+      const op = authorizedRequest(session, endpoint, options);
+      pending.add(op);
+      try { return await op; } finally { pending.delete(op); }
+    }
+    return authorizedRequest(session, endpoint, options);
+  }
+  async function authorizedRequest(session,endpoint,options) {
     await refresh(session);
     try {return await upstream(session.issuer,endpoint,{...options,token:session.accessToken});}
     catch(error) {if(error.status!==401)throw error;await refresh(session,true);return upstream(session.issuer,endpoint,{...options,token:session.accessToken});}
@@ -734,6 +755,7 @@ function createPortalServer(options={}) {
   const officeStaffEnabled = session => session.issuer===routing.modern && typeof session.user?.officeAdmin==='boolean';
   const canOpenOfficeUsers = session => session.issuer===routing.modern && isOfficeAdmin(session.user);
   const officeRoles = createOfficeStaffRoles({
+    officeAppAdmins: config.officeAppAdmins ?? (process.env.TAGTOG_OFFICE_APP_ADMINS === 'true'),
     backends: roleBackends, ensureReady: ensureInstance, request: upstream,
     authorize: session => packageProvisioning && canOpenOfficeUsers(session) && !session.pmsStaff &&
       !session.user.platformAdmin && session.user.actorType!=='SERVICE' && !session.user.passwordChangeRequired,
@@ -796,6 +818,7 @@ function createPortalServer(options={}) {
         companyId:app.companyId,application:app.id.toUpperCase(),
       }))}:{}),
       officeStaffPasswordEnabled:canChangeOfficeStaffPassword(session),
+      ...(scopedLogout(session) ? {browserLogout:true} : {}),
       ...(officeSetup && officeOwnerOnCreate(session) ? {officeSetup:true} : {}),
       officeStaffEnabled:officeStaffEnabled(session),officeStaffCreationSettings,officeOwnerOnCreate:officeOwnerOnCreate(session),officeEmsSettingsEnabled,officeEmsRegistryEnabled:officeEmsSettingsEnabled&&Boolean(config.officeEmsManagementDist),officeEmsRoleAdminEnabled:officeEmsSettingsEnabled&&roleNavigation,officeAdmin:isOfficeAdmin(session.user),centralPermissions:!!centralPermissions&&managesStaff,centralAccountManagement:centralPermissions?.accountManagement===true&&managesStaff,applicationOwnedPermissions:applicationOwnedPermissions&&managesStaff,canChangePassword:canChangePassword(session),...(session.pmsStaff?{signInWorkspace:'pms'}:{}),accountApplicationSettings:!!accountAppAccess&&isAdmin(session.user),packageAccessPolicy:packageAccessPolicy&&managesStaff,...(pmsStaffOnboarding&&isAdmin(session.user)?{pmsStaffOnboardingCompanyId:config.companyId}:{}),csrfToken:session.csrfToken,apps,hasWorkspaceApplications:hasWorkspaceApplications&&!legacySession(session),systems:systems||[],permissions:permissions||[],dataSync:{enabled,available:enabled&&['pms','crm','ems'].every(id=>apps.some(app=>app.id===id&&app.launchUrl))}};
   }
@@ -1073,10 +1096,16 @@ function createPortalServer(options={}) {
   async function manageOfficeStaff(request,res,url,target) {
     const emsTarget=url.pathname.match(officeEmsRoute);
     if (emsTarget) return manageOfficeEms(request,res,url,emsTarget);
-    if (!target) throw new HttpError(404,'Unknown office user-management action.');
+    const emsOptions = url.pathname === '/api/office/staff/role-options';
+    if (!target && !emsOptions) throw new HttpError(404,'Unknown office user-management action.');
     const session=await authenticate(request,res);
     if (session.issuer!==routing.modern || !isOfficeAdmin(session.user)) {
       throw new HttpError(403,'Akses ini memerlukan admin kantor yang aktif.');
+    }
+    if (emsOptions) {
+      if (!packageProvisioning || !officeRoles.officeAppAdmins) throw new HttpError(404,'Pengaturan peran belum tersedia.');
+      if (request.method!=='GET' || url.search) throw new HttpError(400,'Permintaan tidak valid.');
+      return json(res,200,{options:await officeRoles.emsOptions(session,activeCompany(session.user))});
     }
     const [,rawId,action]=target;
     return forwardOfficeStaff(request,res,url,session,activeCompany(session.user),rawId,action,true);
@@ -1162,7 +1191,8 @@ function createPortalServer(options={}) {
       const result=await directory();
       const roleOptions=ownOffice ? officeRoles.options(session,companyId) : {};
       const available=Object.fromEntries(Object.entries(roleOptions).filter(([code])=>result.applications.includes(code)));
-      return json(res,200,Object.keys(available).length ? {...result,roleOptions:available} : result);
+      return json(res,200,Object.keys(available).length ? {...result,roleOptions:available,
+        ...(officeRoles.officeAppAdmins && available.EMS ? {loadEmsRoles:true} : {})} : result);
     }
     assertOrigin(request);
     assertCsrf(request,session);
@@ -1198,7 +1228,7 @@ function createPortalServer(options={}) {
           throw new HttpError(400,'Pilih aplikasi dari paket aktif kantor ini.');
         }
         if (withRoles) {
-          officeRoles.checkInitial(session,companyId,current,packageAccess,body.initialRoles);
+          await officeRoles.checkInitial(session,companyId,current,packageAccess,body.initialRoles);
           initialRoles=body.initialRoles;
         }
       }
@@ -1854,6 +1884,7 @@ function createPortalServer(options={}) {
             if(!applications.some(app=>app.id==='pms'))throw new HttpError(401,'Your sign-in details or session are not valid.');
           }
           if(sessions.size>=1000)throw new HttpError(503,'The portal is busy. Try again shortly.');
+          if(browserLogoutEnabled && session.issuer===routing.modern)session.browserLogout=true;
           if(privateSyncApps)session.passwordAuthenticated=true;
           if(config.projectImport)session.projectImportSubject=session.user.id;
           writeSessions(()=>sessions.set(id,session));setCookie(res,id);return json(res,200,{user:session.user,returnTo:pageAfterLogin(body.returnTo,session.user)});
@@ -1938,15 +1969,21 @@ function createPortalServer(options={}) {
         if (scanner) throw new HttpError(403,'Akun ini tidak memiliki akses khusus Scanner EMS.');
         return redirect(res,app.frontendUrl+'/api/tagtog/start');
       }
-      if (pathname==='/api/auth/logout' && request.method==='POST') {
+      if ((pathname==='/api/auth/logout' || pathname==='/api/auth/logout-browser') && request.method==='POST') {
         assertOrigin(request);const session=sessions.get(cookieValue(request));
         if(!session){clearCookie(res);return json(res,200,{signedOut:true});}
         assertCsrf(request,session);
         const subject=String(session.user.id);
         const closeApplications=hasWorkspaceApplications&&!legacySession(session)&&session.user.passwordChangeRequired!==true;
-        removeSessions(item=>item.issuer===session.issuer&&String(item.user.id)===subject);
+        const here = pathname==='/api/auth/logout-browser';
+        if(here && !scopedLogout(session))throw new HttpError(409,'Sesi ini belum mendukung keluar per perangkat. Buka ulang menu akun.');
+        const matches = item => here ? item.id===session.id : item.issuer===session.issuer && String(item.user.id)===subject;
+        const pending = [...sessions].filter(([,item])=>matches(item)).flatMap(([,item])=>[...(item.authorizing || [])]);
+        removeSessions(matches);
         try {
-          if(closeApplications)await iam(session,'/api/sso/logout',{method:'POST',body:{}});
+          if(pending.length)await Promise.allSettled(pending);
+          if(closeApplications)await iam(session,here?'/api/sso/logout-browser':'/api/sso/logout',{
+            method:'POST',body:here?{portalLoginGroup:loginGroup(session)}:{}});
           await upstream(session.issuer,'/api/auth/logout',{method:'POST',body:{refreshToken:session.refreshToken}});
         }catch{
           const message=closeApplications

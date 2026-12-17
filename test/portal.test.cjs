@@ -188,6 +188,7 @@ async function fixture(t, options={}){
     if(route==='/api/me/permissions')return data([]);
     if(route==='/api/roles')return data([{id:1,code:'SUPER_ADMIN',status:'ACTIVE'}]);
     if(route==='/api/sso/authorize'){if(state.authorizeBarrier){state.authorizeEntered();await state.authorizeBarrier;}return state.grant?data({code:registration.emsScannerOrigin||registration.officeEmsFirstAdminOrigin?'p'.repeat(43):'one-use-auth-code',expiresIn:60}):Response.json({}, {status:403});}
+    if(route==='/api/sso/logout-browser')return new Response(null,{status:204});
     if(route==='/api/sso/logout')return state.legacyIam?Response.json({}, {status:404}):state.logoutFailure?Response.json({}, {status:503}):new Response(null,{status:204});
     if(route==='/api/auth/logout')return state.basicLogoutFailure?Response.json({}, {status:503}):new Response(null,{status:204});
     if(route==='/api/me/password'||route==='/api/users/2/password'){
@@ -609,8 +610,8 @@ test('office staff routes accept a live office admin and enforce exact request b
   assert.equal((await read(directory)).status,403);
 });
 
-async function officeRoleFixture(t) {
-  const f=await fixture(t,{companyUser:true,officeStaff:true,packageAccessPolicy:true,nativePermissionOwner:'application',
+async function officeRoleFixture(t,officeAppAdmins=false) {
+  const f=await fixture(t,{officeAppAdmins,companyUser:true,officeStaff:true,packageAccessPolicy:true,nativePermissionOwner:'application',
     crmEnabled:true,emsEnabled:true,nativeApplicationProfiles:['pms','crm','ems'].map(app=>({companyId:1,app}))});
   const state=f.state;
   state.officeAdmin=true;
@@ -618,7 +619,19 @@ async function officeRoleFixture(t) {
   state.officeApplications=['PMS','CRM','EMS'];
   const native={PMS:'USER',CRM:'USER',EMS:'WORKSPACE_READER'};
   const choices={PMS:['USER','MANAGER'],CRM:['USER','MANAGER'],EMS:['WORKSPACE_READER','OFFICE_EVENT_EDITOR']};
+  if (officeAppAdmins) {
+    choices.PMS.push('ADMIN');
+    choices.CRM.push('ADMIN');
+    choices.EMS.push('OFFICE_EVENT_MANAGER','SCANNER','SUPER_ADMIN','MEJA_REGISTRASI');
+  }
   state.intercept=(route,opts)=>{
+    if (route==='/api/tagtog/office/staff/role-options') {
+      assert.equal(opts.method,'GET');
+      assert.equal(opts.headers.Authorization,'Bearer private-access-token');
+      assert.equal(new URL(state.calls.at(-1).origin).port,'8189');
+      return Response.json({companyId:state.catalogCompany ?? 1,options:choices.EMS
+        .filter(code => code !== state.retiredRole).map(code => ({code,label:code,eventsView:true,fullOfficeAccess:code==='SUPER_ADMIN'}))});
+    }
     if (!route.startsWith('/api/tagtog/office/staff/3/')) return;
     assert.equal(opts.headers.Authorization,'Bearer private-access-token');
     const app={8182:'PMS',8186:'CRM',8189:'EMS'}[new URL(state.calls.at(-1).origin).port];
@@ -628,11 +641,12 @@ async function officeRoleFixture(t) {
       return Response.json({subject:'3',active:true});
     }
     if (opts.method==='PUT') {
+      if (state.lastAdmin===app) return Response.json({error:({PMS:'PMS_MANAGEMENT_LAST_ADMIN',CRM:'CRM_LAST_ADMIN',EMS:{code:'EMS_LAST_OFFICE_ADMIN'}})[app]},{status:409});
       if (state.failApp===app) return new Response(null,{status:409});
       native[app]=input.role;
     }
     return Response.json({subject:'3',state:native[app]?'ready':'missing',role:native[app],
-      version:native[app],options:choices[app].map(code=>({code,label:code}))});
+      version:native[app],options:choices[app].map(code=>({code,label:code,fullOfficeAccess:true}))});
   };
   const {cookie,session}=await f.login();
   const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'};
@@ -641,6 +655,23 @@ async function officeRoleFixture(t) {
     request('/3/package-access','PUT',{...policy,expectedRevision:revision,roleChanges});
   return {state,request,save,native};
 }
+
+test('office admins grant application admins for their own staff and can switch EMS to an office role',async t=>{
+  const {request,save,native}=await officeRoleFixture(t,true);
+  const {profiles,revision}=await (await request('/3/roles')).json();
+  const changes=Object.fromEntries(profiles.map(p=>[p.application,{
+    role:p.application==='EMS'?'SUPER_ADMIN':'ADMIN',version:p.version}]));
+  assert.equal((await save(revision,changes)).status,200);
+  assert.deepEqual(native,{PMS:'ADMIN',CRM:'ADMIN',EMS:'SUPER_ADMIN'});
+  const current=await (await request('/3/roles')).json();
+  assert.equal(current.profiles.find(p=>p.application==='EMS').role,'SUPER_ADMIN');
+  assert.deepEqual(current.profiles.flatMap(p=>p.options.filter(item=>item.fullOfficeAccess).map(item=>item.code)),['SUPER_ADMIN']);
+  const setEms=role=>save(current.revision,{EMS:{role,version:'SUPER_ADMIN'}});
+  assert.equal((await setEms('NOT_A_LISTED_ROLE')).status,409);
+  assert.equal((await setEms('TAGTOG_ADMIN')).status,409);
+  assert.equal((await setEms('MEJA_REGISTRASI')).status,200);
+  assert.equal(native.EMS,'MEJA_REGISTRASI');
+});
 
 test('office admins edit three staff roles in place without rewriting IAM access or using platform routes',async t=>{
   const {state,request,save,native}=await officeRoleFixture(t);
@@ -682,6 +713,44 @@ test('office role editor rejects peers, self, cross-office, protected, unchecked
   state.officeAdmin=false;
   assert.equal((await request('/3/roles')).status,403);
   assert.ok(!state.calls.some(c=>c.method==='PUT'));
+});
+
+test('office picker distinguishes last application admin from an unrelated conflict',async t=>{
+  const {state,request,save,native}=await officeRoleFixture(t,true);
+  for(const app of ['PMS','CRM','EMS']){
+    state.lastAdmin=app;
+    native[app]=app==='EMS'?'SUPER_ADMIN':'ADMIN';
+    const {profiles,revision}=await (await request('/3/roles')).json();
+    const item=profiles.find(p=>p.application===app);
+    const result=await save(revision,{[app]:{role:app==='EMS'?'WORKSPACE_READER':'USER',version:item.version}});
+    assert.deepEqual((await result.json()).staffSetup.profiles,[{application:app,state:'last_admin'}]);
+    assert.equal(native[app],item.role);
+  }
+});
+
+test('new staff see the same EMS catalog, revalidated before creating any identity',async t=>{
+  const {state,request,native}=await officeRoleFixture(t,true);
+  const staff={fullName:'New Staff',email:'new.staff@example.invalid',password:'local-test-staff-password',
+    packageAccess:{mode:'RESTRICTED',applications:['EMS','PMS','CRM']},
+    initialRoles:{EMS:'MEJA_REGISTRASI',PMS:'ADMIN',CRM:'ADMIN'}};
+  assert.equal((await (await request('')).json()).loadEmsRoles,true);
+  const catalog = await (await request('/role-options')).json();
+  assert.ok(catalog.options.some(item=>item.code==='MEJA_REGISTRASI'));
+  assert.equal(catalog.options.find(item=>item.code==='SUPER_ADMIN').eventsView,true);
+  assert.deepEqual(catalog.options.filter(item=>item.fullOfficeAccess).map(item=>item.code),['SUPER_ADMIN']);
+  state.catalogCompany=2;
+  assert.equal((await request('/role-options')).status,502);
+  state.catalogCompany=1;
+  state.retiredRole='MEJA_REGISTRASI';
+  assert.equal((await request('','POST',staff)).status,409);
+  assert.equal((await request('','POST',{...staff,initialRoles:{PMS:'USER'}})).status,400);
+  assert.ok(!state.calls.some(c=>c.method==='POST' && c.route==='/api/office/staff'));
+  state.retiredRole=null;
+  native.PMS=native.CRM=native.EMS=null;
+  assert.equal((await request('','POST',staff)).status,201);
+  assert.deepEqual(native,staff.initialRoles);
+  state.officeAdmin=false;
+  assert.equal((await request('/role-options')).status,403);
 });
 
 test('office staff creation provisions chosen roles after IAM grants only the requested apps',async t=>{
@@ -1507,6 +1576,29 @@ test('logout confirmation and progress describe the configured session scope', a
     await signedOut;
     assert.deepEqual(redirects, ['/login']);
   }
+});
+
+test('browser logout signs out only the current Portal login and never trusts the browser to name its group',async t=>{
+  const f=await fixture(t,{browserLogout:true});
+  const first=await f.login(),second=await f.login();
+  assert.equal(first.session.browserLogout,true);
+  const headers={Cookie:first.cookie,Origin:origin,'X-CSRF-Token':first.session.csrfToken};
+  const logout=await f.request('/api/auth/logout-browser',{method:'POST',headers,body:JSON.stringify({portalLoginGroup:'0'.repeat(64)})});
+  assert.equal(logout.status,200);
+  assert.equal((await f.request('/api/session',{headers:{Cookie:first.cookie}})).status,401);
+  assert.equal((await f.request('/api/session',{headers:{Cookie:second.cookie}})).status,200);
+  const group=JSON.parse(f.state.calls.find(c=>c.route==='/api/sso/logout-browser').body).portalLoginGroup;
+  assert.match(group,/^[a-f0-9]{64}$/);
+  assert.notEqual(group,'0'.repeat(64));
+  assert.equal(f.state.calls.some(c=>c.route==='/api/sso/logout'),false);
+});
+
+test('legacy sessions cannot silently invoke browser-only logout',async t=>{
+  const f=await fixture(t);
+  const {cookie,session}=await f.login();
+  const headers={Cookie:cookie,Origin:origin,'X-CSRF-Token':session.csrfToken};
+  assert.equal((await f.request('/api/auth/logout-browser',{method:'POST',headers})).status,409);
+  assert.equal((await f.request('/api/session',{headers})).status,200);
 });
 
 test('global logout invalidates every portal session for this identity', async t => {
