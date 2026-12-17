@@ -9,6 +9,7 @@ import unittest
 from ems_staff_transport import PortalRequest, install
 
 PATH = "/api/tagtog/office/staff/25/role"
+OPTIONS = "/api/tagtog/office/staff/role-options"
 CRM = "/api/integrations/tagtog/crm-admin/ems-read"
 HEADERS = {"Authorization": "Bearer synthetic", "Content-Type": "application/json", "Cookie": "ignored=1"}
 
@@ -70,6 +71,16 @@ class TransportTests(unittest.TestCase):
         with serve(MockEMS) as api, serve(Original, api, module.BridgeServer) as receiver, \
                 serve(PortalRequest, receiver) as portal:
             self.assertEqual(call(receiver, "POST", CRM)[0], 418)
+            for port in (portal, receiver):
+                for verb, url, body, headers, expected in [
+                        ("GET", OPTIONS, None, {}, 401),
+                        ("GET", OPTIONS, {}, HEADERS, 400),
+                        ("PUT", OPTIONS, {"role":"READER","version":"a"*64}, HEADERS, 404),
+                        ("POST", OPTIONS, {"initialRole":"READER"}, HEADERS, 404),
+                        ("GET", OPTIONS + "?companyId=1", None, HEADERS, 404),
+                        ("GET", OPTIONS + "/", None, HEADERS, 404),
+                        ("GET", OPTIONS.replace("office/staff","admin/links"), None, HEADERS, 404)]:
+                    self.assertEqual(call(port, verb, url, body, headers)[0], expected)
             for verb, url, body, headers in [
                     ("POST", CRM, {}, HEADERS), ("GET", PATH + "?x=1", None, HEADERS),
                     ("GET", PATH.replace("/25/", "/0/"), None, HEADERS), ("GET", PATH, None, {}),
@@ -78,6 +89,11 @@ class TransportTests(unittest.TestCase):
                     ("POST", PATH.replace("role","provision"), {"existingUserId":32}, HEADERS)]:
                 self.assertIn(call(portal, verb, url, body, headers)[0], [400, 401, 404])
             self.assertEqual(calls, [])
+            status, _, headers = call(portal, "GET", OPTIONS)
+            self.assertEqual(status, 200)
+            self.assertIsNone(headers.get("Set-Cookie"))
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertEqual(calls, [(OPTIONS, "GET", None, HEADERS["Authorization"], None)])
             for path in (PATH, PATH.replace("office/staff","admin/links")):
                 for verb, url, body in [("GET",path,None), ("PUT",path,{"role":"READER","version":"a"*64}),
                                         ("POST",path.replace("role","provision"),{"initialRole":"READER"})]:

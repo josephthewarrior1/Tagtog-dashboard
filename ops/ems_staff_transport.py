@@ -18,6 +18,7 @@ from pathlib import Path
 
 BASE_SHA = "a203d1b7cfbb180aa5da31499c9fdb59b88efdfff3c8677eaf8e4924fdd82834"
 PATH = re.compile(r"/api/tagtog/(office/staff|admin/links)/([1-9][0-9]{0,18})/(role|provision)")
+OFFICE_ROLE_OPTIONS = "/api/tagtog/office/staff/role-options"
 ROLE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 LIMIT = 128 * 1024
 
@@ -65,8 +66,13 @@ class StaffRequests:
 
     def staff(self):
         route = PATH.fullmatch(self.path)
-        if (not route or int(route[2]) >= 2**63 or (self.command == "POST") != (route[3] == "provision")
-                or self.requestline.split()[1] != self.path):
+        if self.requestline.split()[1] != self.path:
+            return self.finish_json(404)
+        if self.command == "GET" and self.path == OFFICE_ROLE_OPTIONS:
+            scope = "office/staff"
+        elif route and int(route[2]) < 2**63 and (self.command == "POST") == (route[3] == "provision"):
+            scope = route[1]
+        else:
             return self.finish_json(404)
         if ("Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers
                 or len(self.headers.get_all("Content-Length", [])) > 1):
@@ -83,7 +89,7 @@ class StaffRequests:
                 return self.finish_json(415)
             headers["Content-Type"] = "application/json"
         body = self.rfile.read(int(length))
-        if len(body) != int(length) or not valid_body(route[1], self.command, body):
+        if len(body) != int(length) or not valid_body(scope, self.command, body):
             return self.finish_json(400)
         conn = self.server.open_upstream()
         try:
